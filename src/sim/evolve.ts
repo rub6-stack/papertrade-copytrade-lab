@@ -34,6 +34,10 @@ function mulberry(seed: number): () => number {
   };
 }
 
+export function weekScore(leverage: number, result: { liveN: number; liveNet: number; equity: number; injected: number }): number {
+  return leverage >= 1000 && result.liveN >= 30 ? result.liveNet : result.equity - result.injected;
+}
+
 export function mutateParams(tactic: Tactic, params: Record<string, number>, rng: () => number): Record<string, number> {
   const next = { ...params };
   if (!tactic.paramSpace.length) return next;
@@ -75,7 +79,8 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
         aux,
         entryNotBefore: from,
       });
-      const weekPnl = result.equity - result.injected;
+      const useLive = tactic.defaultLeverage >= 1000 && result.liveN >= 30;
+      const weekPnl = weekScore(tactic.defaultLeverage, result);
       if (weekPnl < 0) {
         kills.push({
           at: to,
@@ -83,9 +88,11 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
           name: member.name,
           generation: member.generation,
           weekPnl,
-          reason: result.refills > 0
-            ? `weekresultaat ${weekPnl.toFixed(2)} na kosten, ${result.refills}× bijgevuld`
-            : `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
+          reason: useLive
+            ? `live-tick netto ${weekPnl.toFixed(2)} na ${result.liveN} ticks`
+            : result.refills > 0
+              ? `weekresultaat ${weekPnl.toFixed(2)} na kosten, ${result.refills}× bijgevuld`
+              : `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
         });
         const parent = tactics[rng() % tactics.length];
         const born: Member = {

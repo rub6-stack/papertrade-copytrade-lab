@@ -43,6 +43,10 @@ export interface RankRow {
   avgLoss: number | null;
   expectancy: number | null;
   avgCostBps: number | null;
+  liveN: number;
+  backfillN: number;
+  liveNet: number;
+  confidence: "live" | "low" | null;
   isNet: number | null;
   oosNet: number | null;
   leverage: number;
@@ -144,6 +148,10 @@ function toRow(result: RunResult, leverage: number): RankRow {
     avgLoss: result.avgLoss,
     expectancy: result.expectancy,
     avgCostBps: result.avgCostBps,
+    liveN: result.liveN,
+    backfillN: result.backfillN,
+    liveNet: result.liveNet,
+    confidence: result.confidence,
     isNet: result.is.netBps,
     oosNet: result.oos.netBps,
     leverage,
@@ -227,7 +235,13 @@ export class Hub {
             this.rtt = Date.now() - pingAt;
             return;
           }
-          const px = Number(msg.data?.mids?.[this.state.coin]);
+          const mids = msg.data?.mids ?? {};
+          const now = Date.now();
+          for (const coin of ["BTC", "ETH"] as const) {
+            const value = Number(mids[coin]);
+            if (value > 0) this.store.recordTick(now, coin, value);
+          }
+          const px = Number(mids[this.state.coin]);
           if (!(px > 0)) return;
           this.mid = px;
           const last = this.tape?.bars.at(-1);
@@ -409,6 +423,7 @@ export class Hub {
       costModel: this.config.costModel,
       coin,
       aux,
+      ticks: this.store.ticksBetween(coin, bars[0]?.t ?? 0, (bars.at(-1)?.t ?? 0) + 60_000),
     };
     const minutes = new Set(tape.events.filter((event) => event.coin === coin).map((event) => floorMinute(event.time)));
     const coverage = bars.length ? bars.filter((bar) => minutes.has(bar.t)).length / bars.length : 0;

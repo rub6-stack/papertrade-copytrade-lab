@@ -4,6 +4,7 @@ import { benjaminiHochberg, scanCorrelations } from "../src/sim/correlate.js";
 import { luckRange } from "../src/sim/montecarlo.js";
 import { bustMove, highLevExits, highLevStake, settle } from "../src/settle/ptsettle.js";
 import { runTactic, type Tactic } from "../src/sim/engine.js";
+import { resolveGap, resolveRange } from "../src/sim/path.js";
 import { checkSettlement } from "../src/sim/validate.js";
 import type { Bar, FlowBar, PtEvent } from "../src/data/types.js";
 
@@ -114,6 +115,53 @@ describe("1000x stake and exits", () => {
     expect(won.avgCostBps).not.toBeNull();
     expect(won.avgCostBps!).toBeGreaterThan(0);
     expect(won.expectancy).toBeGreaterThan(0);
+  });
+});
+
+describe("1000x path confidence", () => {
+  const level = { side: 1 as const, bustPx: 100 * (1 - 0.0005), stopPx: 100 * (1 - 0.0004), tpPx: 100 * 1.0012 };
+
+  it("treats a candle that can reach both stop and target as a stop", () => {
+    const hit = resolveRange(level, 100 * (1 - 0.00045), 100 * 1.002);
+    expect(hit?.reason).toBe("sl");
+  });
+
+  it("treats a candle that can reach the bust as a bust", () => {
+    const hit = resolveRange(level, 100 * (1 - 0.0006), 100 * 1.002);
+    expect(hit?.reason).toBe("bust");
+  });
+
+  it("treats a tick gap through the bust as a bust and a gap into the stop as a stop", () => {
+    expect(resolveGap(level, 100, 100 * (1 - 0.0006))?.reason).toBe("bust");
+    expect(resolveGap(level, 100, 100 * (1 - 0.00045))?.reason).toBe("sl");
+    expect(resolveGap(level, 100, 100 * 1.0012)?.reason).toBe("tp");
+  });
+
+  it("marks candle-settled 1000x trades as low confidence and tick-settled ones as live", () => {
+    const candle = runTactic(long, bars([100, 100]).map((bar, index) => index === 1 ? { ...bar, l: 100 * (1 - 0.00045), c: bar.l } : bar), flow(2), {
+      startingEquity: 1000,
+      enforceMinSize: true,
+      costModel: "papertrade",
+      leverage: 1000,
+      params: { slBps: 4, rr: 3 },
+    });
+    expect(candle.backfillN).toBe(1);
+    expect(candle.confidence).toBe("low");
+
+    const start = Date.UTC(2026, 5, 1);
+    const series = bars([100, 100], start);
+    const ticked = runTactic(long, series, flow(2, start), {
+      startingEquity: 1000,
+      enforceMinSize: true,
+      costModel: "papertrade",
+      leverage: 1000,
+      params: { slBps: 4, rr: 3 },
+      ticks: [{ t: start + 60_000 + 1000, price: 100 * (1 - 0.00045) }],
+    });
+    expect(ticked.liveN).toBe(1);
+    expect(ticked.backfillN).toBe(0);
+    expect(ticked.confidence).toBe("live");
+    expect(ticked.trades[0].reason).toBe("sl");
   });
 });
 

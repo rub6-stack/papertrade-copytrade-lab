@@ -11,6 +11,7 @@ import {
   venueAllows,
 } from "../settle/ptsettle.js";
 import { HL_TAKER, hlMaintenance, hlMaxLeverage, hlSlippageBps } from "../settle/hl.js";
+import { bustPrice, resolveGap, resolveRange } from "./path.js";
 
 export interface EntryPlan {
   side: Side;
@@ -71,6 +72,8 @@ export interface TradeMark {
   netPnl: number;
   reason: "tp" | "sl" | "time" | "bust";
   liquidated: boolean;
+  /** 1000× exits on recorded mids are "tick". Candle fills are "candle". */
+  source: "tick" | "candle";
 }
 
 export interface RunResult {
@@ -92,6 +95,10 @@ export interface RunResult {
   avgLoss: number | null;
   expectancy: number | null;
   avgCostBps: number | null;
+  liveN: number;
+  backfillN: number;
+  liveNet: number;
+  confidence: "live" | "low" | null;
   is: SliceStats;
   oos: SliceStats;
   /** Current equity after any refill. */
@@ -129,6 +136,8 @@ export interface RunOptions {
   aux?: TapeAux;
   /** Leave the last position open so a live mid can bust it on the next tick. */
   keepOpen?: boolean;
+  /** Recorded Hyperliquid mids. 1000× trades settle on these when present. */
+  ticks?: { t: number; price: number }[];
 }
 
 interface Position {
@@ -143,6 +152,8 @@ interface Position {
   timeBars: number;
   trail: boolean;
   extreme: number;
+  mark: number;
+  sawTick: boolean;
   tag?: string;
 }
 
@@ -219,28 +230,18 @@ function stopPrice(pos: Position): number {
   return pos.side === 1 ? pos.entry * (1 - sl) : pos.entry * (1 + sl);
 }
 
+function levels(pos: Position) {
+  const tp = pos.tpBps == null ? null : pos.tpBps / 1e4;
+  return {
+    side: pos.side,
+    bustPx: bustPrice(pos.entry, pos.side, pos.leverage),
+    stopPx: pos.slBps > 0 ? stopPrice(pos) : pos.side === 1 ? -Infinity : Infinity,
+    tpPx: tp == null ? null : pos.side === 1 ? pos.entry * (1 + tp) : pos.entry * (1 - tp),
+  };
+}
+
 function resolveBar(pos: Position, bar: Bar): { reason: TradeMark["reason"]; price: number } | null {
-  // Wick path. If the candle reaches both the stop and the bust, the bust wins:
-  // that is the worse fill, and we cannot see which print came first.
-  const adverse = pos.side === 1 ? (pos.entry - bar.l) / pos.entry : (bar.h - pos.entry) / pos.entry;
-  const favorable = pos.side === 1 ? (bar.h - pos.entry) / pos.entry : (pos.entry - bar.l) / pos.entry;
-  const bust = bustMove(pos.leverage);
-  if (adverse >= bust) {
-    const price = pos.side === 1 ? pos.entry * (1 - bust) : pos.entry * (1 + bust);
-    return { reason: "bust", price };
-  }
-  if (pos.slBps > 0 && (pos.side === 1 ? bar.l <= stopPrice(pos) : bar.h >= stopPrice(pos))) {
-    return { reason: "sl", price: stopPrice(pos) };
-  }
-  if (pos.tpBps != null && favorable >= pos.tpBps / 1e4) {
-    const tp = pos.tpBps / 1e4;
-    const price = pos.side === 1 ? pos.entry * (1 + tp) : pos.entry * (1 - tp);
-    return { reason: "tp", price };
-  }
-  if (bar && pos.openedIndex >= 0 && bar.t >= 0 && pos.timeBars > 0) {
-    return null;
-  }
-  return null;
+  return resolveRange(levels(pos), bar.l, bar.h);
 }
 
 export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options: RunOptions): RunResult {
@@ -303,7 +304,7 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     refillMarks.push({ t: time });
   };
 
-  const closePos = (pos: Position, index: number, reason: TradeMark["reason"], price: number) => {
+  const closePos = (pos: Position, index: number, reason: TradeMark["reason"], price: number, source: "tick" | "candle") => {
     const outcome = options.costModel === "hyperliquid"
       ? hlExit(pos, price, reason, coin, hlMax)
       : paperExit(pos, price, reason, bars[index].t, coin);
@@ -321,6 +322,7 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       netPnl: outcome.pnl,
       reason: outcome.liquidated ? "bust" : reason,
       liquidated: outcome.liquidated,
+      source: pos.leverage >= 1000 ? source : "candle",
     });
   };
 
@@ -359,6 +361,8 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
         timeBars: item.plan.timeBars,
         trail: item.leverage >= 1000 && params.trail !== 0,
         extreme: bar.o,
+        mark: bar.o,
+        sawTick: false,
         tag: item.plan.tag,
       });
     }
@@ -367,13 +371,27 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     for (let p = positions.length - 1; p >= 0; p--) {
       const pos = positions[p];
       const held = i - pos.openedIndex;
-      let hit = resolveBar(pos, bar);
-      if (!hit && held >= pos.timeBars) hit = { reason: "time", price: bar.c };
+      const barTicks = pos.leverage >= 1000
+        ? (options.ticks ?? []).filter((tick) => tick.t >= bar.t && tick.t < bar.t + 60_000)
+        : [];
+      let hit: { reason: TradeMark["reason"]; price: number } | null = null;
+      if (barTicks.length) {
+        for (const tick of barTicks) {
+          hit = resolveGap(levels(pos), pos.mark, tick.price);
+          pos.mark = tick.price;
+          pos.sawTick = true;
+          if (hit) break;
+          if (pos.side === 1) pos.extreme = Math.max(pos.extreme, tick.price);
+          else pos.extreme = Math.min(pos.extreme, tick.price);
+        }
+      } else hit = resolveBar(pos, bar);
+      const exitSource = barTicks.length ? "tick" : "candle";
+      if (!hit && held >= pos.timeBars) hit = { reason: "time", price: exitSource === "tick" ? pos.mark : bar.c };
       if (hit) {
-        closePos(pos, i, hit.reason, hit.price);
+        closePos(pos, i, hit.reason, hit.price, exitSource);
         positions.splice(p, 1);
-      } else if (pos.side === 1) pos.extreme = Math.max(pos.extreme, bar.h);
-      else pos.extreme = Math.min(pos.extreme, bar.l);
+      } else if (exitSource === "candle" && pos.side === 1) pos.extreme = Math.max(pos.extreme, bar.h);
+      else if (exitSource === "candle") pos.extreme = Math.min(pos.extreme, bar.l);
     }
 
     maybeRefill(bar.t);
@@ -414,7 +432,7 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
   if (!options.keepOpen) {
     for (let p = positions.length - 1; p >= 0; p--) {
       const pos = positions[p];
-      closePos(pos, bars.length - 1, "time", bars[bars.length - 1].c);
+      closePos(pos, bars.length - 1, "time", pos.sawTick ? pos.mark : bars[bars.length - 1].c, pos.sawTick ? "tick" : "candle");
       positions.splice(p, 1);
     }
   }
@@ -463,6 +481,12 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     avgLoss: meanOf(trades.filter((trade) => trade.netPnl < 0).map((trade) => trade.netPnl)),
     expectancy: meanOf(trades.map((trade) => trade.netPnl)),
     avgCostBps: meanOf(trades.map((trade) => trade.rawBps - (trade.netPnl / trade.notional) * 1e4)),
+    liveN: trades.filter((trade) => trade.leverage >= 1000 && trade.source === "tick").length,
+    backfillN: trades.filter((trade) => trade.leverage >= 1000 && trade.source === "candle").length,
+    liveNet: trades.filter((trade) => trade.leverage >= 1000 && trade.source === "tick").reduce((sum, trade) => sum + trade.netPnl, 0),
+    confidence: trades.some((trade) => trade.leverage >= 1000)
+      ? (trades.some((trade) => trade.leverage >= 1000 && trade.source === "candle") ? "low" : "live")
+      : null,
     is: sliceStats(trades, bars[0]?.t ?? 0, split),
     oos: sliceStats(trades, split, end),
     curve,

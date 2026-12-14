@@ -21,6 +21,10 @@ type Row = {
   avgLoss: number | null;
   liqRate: number | null;
   avgCostBps: number | null;
+  liveN: number;
+  backfillN: number;
+  liveNet: number;
+  confidence: "live" | "low" | null;
   vsRandom?: number | null;
   quality?: { coverage: number; source: string };
   curve: { t: number; net: number }[];
@@ -165,6 +169,8 @@ export function App() {
                   <th>exp</th>
                   <th>bust</th>
                   <th>cost</th>
+                  <th>live</th>
+                  <th>conf</th>
                   <th></th>
                 </tr>
               </thead>
@@ -182,6 +188,8 @@ export function App() {
                     <td>{num(row.expectancy, 2)}</td>
                     <td>{row.liqRate == null ? "—" : `${(row.liqRate * 100).toFixed(0)}%`}</td>
                     <td title={row.avgWin != null && row.avgLoss != null ? `avg win ${row.avgWin.toFixed(2)} / avg loss ${row.avgLoss.toFixed(2)}` : ""}>{num(row.avgCostBps, 1)}</td>
+                    <td title={`${row.liveN} tick / ${row.backfillN} candle`}>{row.confidence == null ? "—" : num(row.liveNet, 0)}</td>
+                    <td>{row.confidence ?? "—"}</td>
                     <td><Spark points={row.curve} /></td>
                   </tr>
                 ))}
