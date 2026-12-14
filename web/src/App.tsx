@@ -5,6 +5,8 @@ type Row = {
   id: string;
   name: string;
   pnl: number;
+  todayPnl: number | null;
+  start: number;
   refills: number;
   equity: number;
   injected: number;
@@ -28,7 +30,9 @@ type Row = {
   vsRandom?: number | null;
   quality?: { coverage: number; source: string };
   curve: { t: number; net: number }[];
+  refillMarks?: { t: number }[];
   markers: { t: number; side: number; kind: string; pnl: number }[];
+  trades?: { t: number; exitT: number; side: number; entry: number; exit: number; pnl: number; cost: number; reason: string; leverage: number }[];
   honest: string;
   leverage: number;
 };
@@ -61,7 +65,6 @@ type State = {
 };
 
 type Tick = { coin: string; price: number; at: number; latencyMs: number | null; change24h: number | null };
-type SortKey = "pnl" | "n" | "winRate" | "maxDrawdown" | "oosNet";
 
 function num(value: number | null | undefined, digits = 1): string {
   if (value == null || Number.isNaN(value)) return "—";
@@ -72,7 +75,7 @@ export function App() {
   const [state, setState] = useState<State | null>(null);
   const [tick, setTick] = useState<Tick | null>(null);
   const [flash, setFlash] = useState(false);
-  const [sort, setSort] = useState<SortKey>("pnl");
+  const [picked, setPicked] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const prev = useRef<number | null>(null);
 
@@ -117,17 +120,16 @@ export function App() {
     prev.current = price;
   }, [price]);
 
+  const maxAbs = Math.max(1, ...(state?.rows ?? []).map((row) => Math.abs(row.pnl)));
   const rows = useMemo(() => {
     const list = [...(state?.rows ?? [])];
-    list.sort((a, b) => {
-      const av = a[sort] ?? -Infinity;
-      const bv = b[sort] ?? -Infinity;
-      return Number(bv) - Number(av);
-    });
+    list.sort((a, b) => b.pnl - a.pnl);
     return list;
-  }, [state, sort]);
+  }, [state]);
 
   const markers = useMemo(() => (state?.rows ?? []).flatMap((row) => row.markers.map((mark) => ({ ...mark, name: row.name }))).slice(-80), [state]);
+  const selected = rows.find((row) => row.id === picked) ?? null;
+  const pick = (id: string) => setPicked((current) => (current === id ? null : id));
 
   if (!state) return <main className="term"><p className="muted" style={{ padding: 16 }}>Connecting…</p></main>;
 
@@ -146,6 +148,67 @@ export function App() {
         <span className="sim">SIMULATION ONLY</span>
         <span className="muted" style={{ marginLeft: "auto" }}>{state.priceSource}</span>
       </header>
+      <div className="stage">
+      <section className="bars" aria-label="Net PnL by eendje">
+        <div className="bar-row" style={{ cursor: "default" }}>
+          <span className="name muted">name</span>
+          <span className="muted">net</span>
+          <span />
+          <span className="today muted">today</span>
+          <span className="pct muted">vs start</span>
+          <span className="refill muted">refill</span>
+          <span className="spark" />
+        </div>
+        {rows.map((row) => {
+          const width = `${(Math.abs(row.pnl) / maxAbs) * 100}%`;
+          const pct = row.start ? (row.pnl / row.start) * 100 : null;
+          return (
+            <button key={row.id} className={`bar-row ${picked === row.id ? "on" : ""}`} onClick={() => pick(row.id)}>
+              <span className="name">{row.name}</span>
+              <strong className={row.pnl >= 0 ? "up" : "down"}>{num(row.pnl, 1)}</strong>
+              <span className="diverge" aria-hidden="true">
+                <span><i className="down" style={{ width: row.pnl < 0 ? width : "0%" }} /></span>
+                <span><i className="up" style={{ width: row.pnl > 0 ? width : "0%" }} /></span>
+              </span>
+              <span className={`today ${(row.todayPnl ?? 0) >= 0 ? "up" : "down"}`}>{row.todayPnl == null ? "—" : num(row.todayPnl, 1)}</span>
+              <span className="pct">{pct == null ? "—" : `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`}</span>
+              <span className={`refill ${row.refills > 0 ? "down" : ""}`}>{row.refills ? `−${row.refills}` : "0"}</span>
+              <span className="spark"><Spark points={row.curve} /></span>
+            </button>
+          );
+        })}
+      </section>
+      {picked && selected && (
+        <section className="panel">
+          <h2>{selected.name} <span>{selected.leverage}× · rr {selected.rr ?? "—"} · exp {num(selected.expectancy, 2)} · bust {selected.liqRate == null ? "—" : `${(selected.liqRate * 100).toFixed(0)}%`} · cost {num(selected.avgCostBps, 1)} bps · {selected.confidence ?? "—"} · {selected.liveN} tick / {selected.backfillN} candle</span></h2>
+          <div className="detail">
+          <LineChart
+            points={selected.curve.map((point) => ({ t: point.t, eq: point.net }))}
+            marks={[
+              ...(selected.refillMarks ?? []).map((mark) => ({ t: mark.t, kind: "refill" })),
+              ...(selected.trades ?? []).filter((trade) => trade.reason === "bust").map((trade) => ({ t: trade.exitT, kind: "bust" })),
+            ]}
+          />
+          <div className="scroll">
+            <table>
+              <thead><tr><th className="name">entry</th><th>exit</th><th>px</th><th>pnl</th><th>cost</th><th>why</th></tr></thead>
+              <tbody>
+                {(selected.trades ?? []).map((trade, index) => (
+                  <tr key={`${trade.t}-${index}`}>
+                    <td className="name">{new Date(trade.t).toISOString().slice(11, 19)}</td>
+                    <td>{new Date(trade.exitT).toISOString().slice(11, 19)}</td>
+                    <td>{trade.entry.toFixed(1)} → {trade.exit.toFixed(1)}</td>
+                    <td className={trade.pnl >= 0 ? "up" : "down"}>{num(trade.pnl, 2)}</td>
+                    <td>{num(trade.cost, 2)}</td>
+                    <td className={trade.reason === "bust" ? "down" : ""}>{trade.reason === "bust" ? "LIQ" : trade.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          </div>
+        </section>
+      )}
 
       <section className="grid">
         <section className="panel">
@@ -153,55 +216,10 @@ export function App() {
           <CandleChart candles={state.candles ?? []} markers={markers} />
         </section>
         <section className="panel">
-          <h2>BOOK <span>net after refill · click a column</span></h2>
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th className="name">name</th>
-                  <th onClick={() => setSort("pnl")}>net</th>
-                  <th>lives</th>
-                  <th onClick={() => setSort("winRate")}>win</th>
-                  <th onClick={() => setSort("n")}>n</th>
-                  <th onClick={() => setSort("maxDrawdown")}>dd</th>
-                  <th onClick={() => setSort("oosNet")}>oos</th>
-                  <th>rr</th>
-                  <th>exp</th>
-                  <th>bust</th>
-                  <th>cost</th>
-                  <th>live</th>
-                  <th>conf</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr key={row.id} title={row.honest}>
-                    <td className="name">{row.name}</td>
-                    <td className={row.pnl >= 0 ? "up" : "down"}>{num(row.pnl, 0)}</td>
-                    <td className={row.refills > 0 ? "down" : ""}>{row.refills ? `−${row.refills}` : "0"}</td>
-                    <td>{row.winRate == null ? "—" : `${(row.winRate * 100).toFixed(0)}%`}</td>
-                    <td>{row.n}</td>
-                    <td>{num(row.maxDrawdown, 0)}</td>
-                    <td className={(row.oosNet ?? 0) >= 0 ? "up" : "down"}>{num(row.oosNet, 1)}</td>
-                    <td>{row.rr == null ? "—" : row.rr.toFixed(0)}</td>
-                    <td>{num(row.expectancy, 2)}</td>
-                    <td>{row.liqRate == null ? "—" : `${(row.liqRate * 100).toFixed(0)}%`}</td>
-                    <td title={row.avgWin != null && row.avgLoss != null ? `avg win ${row.avgWin.toFixed(2)} / avg loss ${row.avgLoss.toFixed(2)}` : ""}>{num(row.avgCostBps, 1)}</td>
-                    <td title={`${row.liveN} tick / ${row.backfillN} candle`}>{row.confidence == null ? "—" : num(row.liveNet, 0)}</td>
-                    <td>{row.confidence ?? "—"}</td>
-                    <td><Spark points={row.curve} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <h2>TOTAL <span>segment = |net| · click selects</span></h2>
+          <PortfolioRing rows={rows} total={state.aggregatePnl} active={picked} onPick={pick} />
         </section>
         <div className="bottom">
-          <section className="panel">
-            <h2>CORE</h2>
-            <div className="gauge"><Gauge pnl={state.aggregatePnl} /></div>
-          </section>
           <section className="panel">
             <h2>TAPE <span>Papertrade closes · {state.eventCount} indexed</span></h2>
             <div className="scroll">
@@ -228,6 +246,7 @@ export function App() {
           </section>
         </div>
       </section>
+      </div>
       <footer className="foot">
         <span>index {indexedLabel(indexed)} {span ? `${(span * 100).toFixed(1)}%` : ""}</span>
         <span>store {state.storeMode} · events {indexed?.events ?? state.eventCount}</span>
@@ -256,17 +275,96 @@ function Spark({ points }: { points: { net: number }[] }) {
   return <svg width="64" height="20" aria-hidden="true"><path d={d} fill="none" stroke={up ? "#3dd68c" : "#f0455a"} strokeWidth="1" /></svg>;
 }
 
-function Gauge({ pnl }: { pnl: number }) {
-  const clamped = Math.max(-1, Math.min(1, pnl / 1000));
-  const angle = -90 + clamped * 90;
+function LineChart({ points, marks }: { points: { t: number; eq: number }[]; marks: { t: number; kind: string }[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const last = points.length ? points[points.length - 1].eq : 0;
+  const stamp = `${points.length}:${marks.length}:${last}`;
+  useEffect(() => {
+    if (!ref.current || points.length < 2) return;
+    const up = points[points.length - 1].eq >= points[0].eq;
+    const chart = createChart(ref.current, {
+      layout: { background: { type: ColorType.Solid, color: "#0b0d10" }, textColor: "#8b929c", fontFamily: "IBM Plex Mono, monospace" },
+      grid: { vertLines: { color: "#161b22" }, horzLines: { color: "#161b22" } },
+      rightPriceScale: { borderColor: "#232830" },
+      timeScale: { borderColor: "#232830", timeVisible: true },
+      crosshair: { vertLine: { color: "#3a414c" }, horzLine: { color: "#3a414c" } },
+      width: ref.current.clientWidth,
+      height: 160,
+    });
+    const series = chart.addLineSeries({ color: up ? "#3dd68c" : "#f0455a", lineWidth: 1, priceLineVisible: false });
+    const data: { time: UTCTimestamp; value: number }[] = [];
+    let prev = -1;
+    for (const point of points) {
+      const time = Math.floor(point.t / 1000);
+      if (time <= prev) continue;
+      prev = time;
+      data.push({ time: time as UTCTimestamp, value: point.eq });
+    }
+    if (data.length >= 2) series.setData(data);
+    const seen = new Set<number>();
+    const pins = marks
+      .map((mark) => ({ ...mark, time: Math.floor(mark.t / 1000) }))
+      .sort((a, b) => a.time - b.time)
+      .filter((mark) => {
+        if (seen.has(mark.time) || mark.time < data[0]?.time || mark.time > data[data.length - 1]?.time) return false;
+        seen.add(mark.time);
+        return true;
+      });
+    series.setMarkers(pins.map((mark) => ({
+      time: mark.time as UTCTimestamp,
+      position: "inBar" as const,
+      color: mark.kind === "bust" ? "#f0455a" : "#d8a657",
+      shape: "circle" as const,
+      text: mark.kind === "bust" ? "LIQ" : "REFILL",
+    })));
+    chart.timeScale().fitContent();
+    const observer = new ResizeObserver(() => chart.applyOptions({ width: ref.current?.clientWidth ?? 300 }));
+    observer.observe(ref.current);
+    return () => { observer.disconnect(); chart.remove(); };
+  }, [stamp]);
+  return <div ref={ref} style={{ height: 160 }} />;
+}
+
+function PortfolioRing({ rows, total, active, onPick }: { rows: Row[]; total: number; active: string | null; onPick: (id: string) => void }) {
+  const cx = 110;
+  const cy = 88;
+  const r = 62;
+  const width = 16;
+  const sum = rows.reduce((acc, row) => acc + Math.abs(row.pnl), 0);
+  const flat = sum === 0;
+  let angle = -Math.PI / 2;
+  const arcs = rows.map((row) => {
+    const frac = flat ? 1 / Math.max(1, rows.length) : Math.abs(row.pnl) / sum;
+    const sweep = frac * Math.PI * 2;
+    const start = angle;
+    angle += sweep;
+    const span = sweep > 0.08 ? sweep - 0.03 : Math.max(sweep * 0.85, 0.004);
+    return { row, start, span, color: row.pnl > 0 ? "#3dd68c" : row.pnl < 0 ? "#f0455a" : "#3a414c" };
+  });
   return (
-    <svg width="140" height="90" viewBox="0 0 140 90" role="img" aria-label={`net ${pnl.toFixed(0)}`}>
-      <path d="M15 75 A55 55 0 0 1 125 75" fill="none" stroke="#232830" strokeWidth="8" />
-      <path d="M15 75 A55 55 0 0 1 125 75" fill="none" stroke={pnl >= 0 ? "#3dd68c" : "#f0455a"} strokeWidth="8" strokeDasharray={`${(clamped + 1) * 86} 200`} />
-      <text x="70" y="68" textAnchor="middle" fill="#e6e8eb" fontFamily="IBM Plex Mono, monospace" fontSize="16">{pnl.toFixed(0)}</text>
-      <text x="70" y="84" textAnchor="middle" fill="#8b929c" fontSize="10">NET {angle > 0 ? "" : ""}</text>
+    <svg className="ring" viewBox="0 0 220 180" role="img" aria-label={`portfolio net ${total.toFixed(0)}`}>
+      {arcs.map((arc) => (
+        <path key={arc.row.id} d={donut(cx, cy, r, width, arc.start, arc.start + arc.span)} fill={arc.color} stroke={arc.row.id === active ? "#e6e8eb" : "none"} strokeWidth="1" onClick={() => onPick(arc.row.id)}>
+          <title>{`${arc.row.name} ${arc.row.pnl.toFixed(0)}`}</title>
+        </path>
+      ))}
+      <text x={cx} y={cy - 4} textAnchor="middle" fill="#e6e8eb" fontSize="18">{total.toFixed(0)}</text>
+      <text x={cx} y={cy + 14} textAnchor="middle" fill="#8b929c" fontSize="10">NET</text>
     </svg>
   );
+}
+
+function donut(cx: number, cy: number, r: number, width: number, start: number, end: number): string {
+  const span = Math.max(0.004, end - start);
+  const a0 = start;
+  const a1 = start + span;
+  const large = span > Math.PI ? 1 : 0;
+  const p = (radius: number, angle: number) => [cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius];
+  const [x0, y0] = p(r, a0);
+  const [x1, y1] = p(r, a1);
+  const [x2, y2] = p(r - width, a1);
+  const [x3, y3] = p(r - width, a0);
+  return `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${x2} ${y2} A ${r - width} ${r - width} 0 ${large} 0 ${x3} ${y3} Z`;
 }
 
 function Matrix({ findings }: { findings: Finding[] }) {

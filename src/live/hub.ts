@@ -25,6 +25,7 @@ export interface RankRow {
   equity: number;
   start: number;
   pnl: number;
+  todayPnl: number | null;
   refills: number;
   injected: number;
   refillMarks: { t: number }[];
@@ -55,6 +56,7 @@ export interface RankRow {
   curve: { t: number; eq: number; net: number }[];
   drawdown: { t: number; dd: number }[];
   markers: { t: number; side: number; kind: string; pnl: number; lev: number }[];
+  trades: { t: number; exitT: number; side: number; entry: number; exit: number; pnl: number; cost: number; reason: string; leverage: number }[];
 }
 
 export interface PublicState {
@@ -166,7 +168,34 @@ function toRow(result: RunResult, leverage: number): RankRow {
       pnl: trade.netPnl,
       lev: trade.leverage,
     })),
+    todayPnl: changeSince(result.curve, utcMidnight()),
+    trades: result.trades.slice(-80).map((trade) => ({
+      t: trade.t,
+      exitT: trade.exitT,
+      side: trade.side,
+      entry: trade.entry,
+      exit: trade.exit,
+      pnl: trade.netPnl,
+      cost: (trade.rawBps / 1e4) * trade.notional - trade.netPnl,
+      reason: trade.reason,
+      leverage: trade.leverage,
+    })),
   };
+}
+
+function utcMidnight(): number {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+}
+
+function changeSince(curve: { t: number; net: number }[], from: number): number | null {
+  if (!curve.length) return null;
+  let base = curve[0].net;
+  for (const point of curve) {
+    if (point.t <= from) base = point.net;
+    else break;
+  }
+  return curve[curve.length - 1].net - base;
 }
 
 export class Hub {
