@@ -23,6 +23,8 @@ Limieten die de ranking aanhoudt: min €10 margin, min €500 notional, max €
 
 Elk begint op **1000** (euro-label, gesimuleerd). Notional = equity, behalve kopie, verliezers, giga en dwerg.
 
+Als het saldo op is, of te klein voor een legale order (minimaal €10 margin en €500 notional), wordt er meteen weer 1000 bijgezet. De teller wordt −1, −2, −3 (levens). Ingelegd = 1000 × (1 + bijvullingen). Netto = saldo − ingelegd. Vijf busts zijn dus ongeveer −5000, ook als het saldo er weer als 1000 uitziet. De netto-lijn krijgt een rode stip op elke bijvulling. De weektoets gebruikt dat netto, inclusief bijvullingen. Een vervanger begint opnieuw op 1000 met 0 levens kwijt.
+
 | Id | Idee |
 |---|---|
 | E1 Kudde | mee met een scheve ape-piek |
@@ -47,6 +49,20 @@ Elk begint op **1000** (euro-label, gesimuleerd). Notional = equity, behalve kop
 | Doombot 1000× | all-in 1000× als numerologie, 11:11, 666, 69, maan/tij, Thun, Gann en knopen samenvallen. Bust rond 5 bps veegt de 1000 weg |
 
 De maanlengte is een korte Meeus-achtige benadering. Goed genoeg voor dierenriem en springtij, niet voor navigatie.
+
+## Engine room
+
+The main screen is the Eendjes Engine: a reactor whose color and pulse follow total net PnL and recent mid volatility, with one thruster per eendje. Green is profit, red is loss, a ring flares on a liquidation, and −1/−2 is the refill count. Dead modules are ejected. Telemetry is RPM (trades per minute), temperature (drawdown), and fuel (equity versus injected capital). The scanner is a radar; only an `echt` anomaly can install a new module. DETAIL still has the numbers.
+
+## Scherper
+
+- Live prijs is de Hyperliquid-mid (`allMids` websocket, ongeveer elke seconde). Binance 1m is alleen backfill als de historie langer moet, of als de mid ontbreekt.
+- Een bust kijkt naar de wick. Zitten stop én bust in dezelfde candle, dan wint de bust.
+- Exchange-logs worden gepagineerd opgeslagen in SQLite (`SQLITE_PATH`, op Railway een volume op `/data`). Lukt het bestand niet, dan blijft de tape in het geheugen. De dekking staat als badge op elk eendje.
+- Tab Check rekent echte closes opnieuw met `ptsettle` en toont mediaan en p90 van de fout in bps. Een holdback-schaal tussen 0,75 en 1,25 wordt alleen gezocht, niet stilletjes aangezet.
+- Maan en tij gebruiken `astronomy-engine`. De maansknoop blijft een korte reeks.
+- Tab Enge dingen scant features tegen de volgende 1/5/15/60 minuten en tegen liquidatiegolven. Benjamini-Hochberg plus een out-of-sample check. Alleen `echt` mag een eendje spawnen. De rest is `toeval`.
+- Elk eendje staat naast de munt-controle. Een bootstrap van de trades toont de geluksband.
 
 ## Data
 

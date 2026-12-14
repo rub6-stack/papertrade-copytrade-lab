@@ -1,10 +1,16 @@
 import type { AppConfig } from "../config.js";
 import { ratioSides, smartDirs } from "../data/cohorts.js";
 import { apeBuckets, buildFlow, ratioScatter } from "../data/prepare.js";
-import { loadBars, loadTape, type Tape } from "../data/load.js";
+import WebSocket from "ws";
+import { loadBars, loadChainEvents, loadTape, type Tape } from "../data/load.js";
+import { openStore, type EventStore } from "../data/store.js";
+import { floorMinute } from "../data/prepare.js";
 import { evolve } from "../sim/evolve.js";
+import { scanCorrelations, type Finding } from "../sim/correlate.js";
+import { luckRange, type LuckRange } from "../sim/montecarlo.js";
+import { checkSettlement, type SettleCheck } from "../sim/validate.js";
 import { runTactic, type RunResult, type TapeAux } from "../sim/engine.js";
-import { tactics } from "../tactics/registry.js";
+import { allTactics, spawnFromFinding } from "../tactics/pool.js";
 import type { Coin } from "../data/types.js";
 
 const REGIMES = [10, 20, 50, 100, 250, 400, 1000];
@@ -18,6 +24,12 @@ export interface RankRow {
   equity: number;
   start: number;
   pnl: number;
+  refills: number;
+  injected: number;
+  refillMarks: { t: number }[];
+  quality: { coverage: number; source: string };
+  vsRandom: number | null;
+  luck: LuckRange | null;
   maxDrawdown: number;
   n: number;
   winRate: number | null;
@@ -30,7 +42,7 @@ export interface RankRow {
   leverage: number;
   skipped: number;
   notes: string[];
-  curve: { t: number; eq: number }[];
+  curve: { t: number; eq: number; net: number }[];
   drawdown: { t: number; dd: number }[];
   markers: { t: number; side: number; kind: string; pnl: number; lev: number }[];
 }
@@ -62,6 +74,10 @@ export interface PublicState {
   kills: { at: number; name: string; generation: number; weekPnl: number; reason: string }[];
   generation: number;
   error: string | null;
+  findings: Finding[];
+  validation: SettleCheck | null;
+  storeMode: string;
+  liveMid: boolean;
 }
 
 function down<T>(rows: T[], max = 220): T[] {
@@ -89,7 +105,7 @@ function pearson(xs: number[], ys: number[]): number | null {
 }
 
 function toRow(result: RunResult, leverage: number): RankRow {
-  const tactic = tactics.find((item) => item.id === result.id)!;
+  const tactic = allTactics().find((item) => item.id === result.id)!;
   return {
     id: result.id,
     name: tactic.name,
@@ -99,6 +115,12 @@ function toRow(result: RunResult, leverage: number): RankRow {
     equity: result.equity,
     start: result.start,
     pnl: result.pnl,
+    refills: result.refills,
+    injected: result.injected,
+    refillMarks: result.refillMarks,
+    quality: { coverage: 0, source: "" },
+    vsRandom: null,
+    luck: luckRange(result.trades.map((trade) => trade.netPnl)),
     maxDrawdown: result.maxDrawdown,
     n: result.n,
     winRate: result.winRate,
@@ -129,14 +151,77 @@ export class Hub {
   private loading = false;
   private tape: Tape | null = null;
   private loadedAt = 0;
+  private mid: number | null = null;
+  private tick: NodeJS.Timeout | null = null;
+  private store: EventStore;
+  private backfilling = false;
 
   constructor(private readonly config: AppConfig) {
+    this.store = openStore(config.sqlitePath);
     this.state = this.empty(config.defaultCoin);
   }
 
   start(): void {
+    this.connectMids();
     void this.refresh(true);
     this.timer = setInterval(() => void this.refresh(false), this.config.livePollMs);
+    setInterval(() => void this.backfillPage(), 12000);
+  }
+
+  spawn(feature: string, target: string, side: 1 | -1): void {
+    spawnFromFinding(feature, target, side);
+    if (this.tape) this.state = this.compute(this.tape, this.state.coin, false);
+  }
+
+  private connectMids(): void {
+    const open = () => {
+      const socket = new WebSocket(this.config.hyperliquidWsUrl);
+      socket.on("open", () => {
+        socket.send(JSON.stringify({ method: "subscribe", subscription: { type: "allMids" } }));
+      });
+      socket.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString()) as { data?: { mids?: Record<string, string> } };
+          const px = Number(msg.data?.mids?.[this.state.coin]);
+          if (!(px > 0)) return;
+          this.mid = px;
+          const last = this.tape?.bars.at(-1);
+          if (last) {
+            last.c = px;
+            last.h = Math.max(last.h, px);
+            last.l = Math.min(last.l, px);
+          }
+          if (this.tick) return;
+          this.tick = setTimeout(() => {
+            this.tick = null;
+            if (this.tape && !this.loading) this.state = this.compute(this.tape, this.state.coin, true);
+          }, 1000);
+        } catch {
+          /* public mid payload, ignore malformed frames */
+        }
+      });
+      socket.on("close", () => setTimeout(open, 2000));
+      socket.on("error", () => socket.close());
+    };
+    open();
+  }
+
+  private async backfillPage(): Promise<void> {
+    if (this.backfilling) return;
+    this.backfilling = true;
+    try {
+      const cursor = Number(this.store.getMeta("backfill") || "0");
+      if (!cursor) return;
+      const floor = cursor - Math.min(400000, this.config.chainLookbackBlocks * 8);
+      if (cursor <= floor) return;
+      const page = await loadChainEvents(this.config, { fromBlock: Math.max(0, cursor - 900), toBlock: cursor - 1 });
+      this.store.upsert(page.events);
+      this.store.setMeta("backfill", String(page.fromBlock));
+    } catch {
+      /* backfill continues next tick */
+    } finally {
+      this.backfilling = false;
+    }
   }
 
   async setCoin(coin: Coin): Promise<void> {
@@ -173,6 +258,10 @@ export class Hub {
       kills: [],
       generation: 0,
       error: null,
+      findings: [],
+      validation: null,
+      storeMode: "memory",
+      liveMid: false,
     };
   }
 
@@ -183,6 +272,20 @@ export class Hub {
     try {
       if (full || !this.tape || Date.now() - this.loadedAt > 5 * 60_000) {
         this.tape = await loadTape(this.config, coin);
+        this.store.upsert(this.tape.events);
+        const stored = this.store.all();
+        if (stored.length >= this.tape.events.length) {
+          this.tape = { ...this.tape, events: stored, coverage: stored.length ? "chain" : this.tape.coverage };
+        }
+        if (!this.store.getMeta("backfill")) {
+          const head = await fetch(this.config.hyperEvmRpcUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+          }).then((res) => res.json() as Promise<{ result?: string }>).catch(() => ({ result: "0x0" }));
+          const latest = Number(head.result ?? 0);
+          this.store.setMeta("backfill", String(Math.max(0, latest - this.config.chainLookbackBlocks)));
+        }
         this.loadedAt = Date.now();
       } else {
         try {
@@ -192,7 +295,7 @@ export class Hub {
           this.tape = { ...this.tape, priceError: error instanceof Error ? error.message : "koersfout" };
         }
       }
-      this.state = this.compute(this.tape, coin);
+      this.state = this.compute(this.tape, coin, false);
     } catch (error) {
       this.state = { ...this.state, ready: true, error: error instanceof Error ? error.message : "laden mislukt", updatedAt: Date.now() };
     } finally {
@@ -200,7 +303,7 @@ export class Hub {
     }
   }
 
-  private compute(tape: Tape, coin: Coin): PublicState {
+  private compute(tape: Tape, coin: Coin, fast: boolean): PublicState {
     const bars = tape.bars;
     const flow = bars.length ? buildFlow(bars, tape.events, coin) : [];
     const aux: TapeAux = {
@@ -218,11 +321,20 @@ export class Hub {
       coin,
       aux,
     };
-    const rows = tactics
-      .map((tactic) => toRow(runTactic(tactic, bars, flow, { ...base, leverage: tactic.defaultLeverage }), tactic.defaultLeverage))
+    const minutes = new Set(tape.events.filter((event) => event.coin === coin).map((event) => floorMinute(event.time)));
+    const coverage = bars.length ? bars.filter((bar) => minutes.has(bar.t)).length / bars.length : 0;
+    const source = `${this.store.mode === "sqlite" ? "sqlite" : "geheugen"} · ${tape.priceSource}`;
+    const rows = allTactics()
+      .map((tactic) => {
+        const row = toRow(runTactic(tactic, bars, flow, { ...base, leverage: tactic.defaultLeverage, keepOpen: true }), tactic.defaultLeverage);
+        row.quality = { coverage, source };
+        return row;
+      })
       .sort((a, b) => b.pnl - a.pnl);
-    const regimes: PublicState["regimes"] = [];
-    const correlations = tactics.map((tactic) => {
+    const random = rows.find((row) => row.id === "eso-munt");
+    for (const row of rows) row.vsRandom = random ? row.pnl - random.pnl : null;
+    const regimes: PublicState["regimes"] = fast ? this.state.regimes : [];
+    const correlations = fast ? this.state.correlations : allTactics().map((tactic) => {
       const xs: number[] = [];
       const liq: number[] = [];
       const net: number[] = [];
@@ -238,7 +350,9 @@ export class Hub {
       return { id: tactic.id, levVsLiq: pearson(xs, liq), levVsNet: pearson(xs, net) };
     });
     const windowMs = this.config.evolutionAccelMs > 0 ? this.config.evolutionAccelMs : this.config.evolutionWindowMs;
-    const evolved = bars.length > 40 ? evolve(bars, flow, aux, base, windowMs) : { members: [], kills: [] };
+    const evolved = fast ? { members: [], kills: this.state.kills.map((kill) => ({ ...kill, id: kill.name })) } : (bars.length > 40 ? evolve(bars, flow, aux, base, windowMs) : { members: [], kills: [] });
+    const findings = fast ? this.state.findings : scanCorrelations(bars, flow).slice(0, 24);
+    const validation = fast ? this.state.validation : checkSettlement(tape.events);
     const scatter: { x: number; y: number }[] = [];
     for (let i = Math.max(0, flow.length - 400); i < flow.length - 1; i++) {
       if (flow[i].apes <= 0 || !(bars[i].c > 0)) continue;
@@ -252,8 +366,8 @@ export class Hub {
       startingEquity: this.config.startingEquity,
       costModel: this.config.costModel,
       updatedAt: Date.now(),
-      price: bars.at(-1)?.c ?? null,
-      priceSource: tape.priceSource,
+      price: this.mid ?? bars.at(-1)?.c ?? null,
+      priceSource: this.mid ? `Hyperliquid mid · historie ${tape.priceSource}` : tape.priceSource,
       priceError: tape.priceError,
       coverage: tape.coverage,
       rawLogs: tape.rawLogs,
@@ -274,8 +388,12 @@ export class Hub {
       scatter: scatter.slice(-280),
       ratio: ratioScatter(flow, bars).slice(-280).map((point) => ({ x: point.longShare, y: point.nextBps })),
       kills: evolved.kills.slice(-10).map((kill) => ({ at: kill.at, name: kill.name, generation: kill.generation, weekPnl: kill.weekPnl, reason: kill.reason })),
-      generation: evolved.members.reduce((max, member) => Math.max(max, member.generation), 0),
+      generation: evolved.members.reduce((max, member) => Math.max(max, member.generation), this.state.generation ?? 0),
       error: tape.priceError,
+      findings,
+      validation,
+      storeMode: this.store.mode,
+      liveMid: this.mid != null,
     };
   }
 }

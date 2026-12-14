@@ -1,8 +1,9 @@
 /**
- * Calendar / lunar features for the esoteric eendjes.
- * Lunar longitude is a short Meeus-style approximation (not JPL / skyfield).
- * Good enough to classify zodiac day-type and spring/neap, not a navigational ephemeris.
+ * Calendar / lunar features. Moon and sun longitudes come from astronomy-engine.
+ * The mean lunar node is still a short series (the library has no node export).
+ * Tide is the equilibrium semi-diurnal cycle, not a harbour prediction.
  */
+import { EclipticGeoMoon, MoonPhase, SunPosition } from "astronomy-engine";
 
 export type DayType = "root" | "flower" | "fruit" | "leaf";
 export type PhaseName = "new" | "waxing" | "full" | "waning";
@@ -65,16 +66,18 @@ export function repeatingClock(timeMs: number): boolean {
   return new Set(text).size === 1;
 }
 
-export function moonSun(timeMs: number): { moonLon: number; sunLon: number; anomaly: number; node: number; decl: number } {
+export function moonSun(timeMs: number): { moonLon: number; sunLon: number; anomaly: number; node: number; decl: number; distAu: number } {
+  const date = new Date(timeMs);
+  const moon = EclipticGeoMoon(date);
+  const sun = SunPosition(date);
   const d = daysSinceJ2000(timeMs);
-  const moonLon = norm(218.316 + 13.176396 * d + 6.289 * Math.sin(((134.963 + 13.064993 * d) * Math.PI) / 180));
-  const anomaly = norm(134.963 + 13.064993 * d);
-  const g = ((357.529 + 0.98560028 * d) * Math.PI) / 180;
-  const sunLon = norm(280.46 + 0.9856474 * d + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g));
-  const node = norm(125.04 - 0.052953 * d);
-  const eps = (23.439 * Math.PI) / 180;
-  const decl = (Math.asin(Math.sin(eps) * Math.sin((moonLon * Math.PI) / 180)) * 180) / Math.PI;
-  return { moonLon, sunLon, anomaly, node, decl };
+  const node = norm(125.0445 - 0.05295376 * d);
+  const lat = (moon.lat * Math.PI) / 180;
+  const lon = (moon.lon * Math.PI) / 180;
+  const eps = (23.439291 * Math.PI) / 180;
+  const decl = Math.asin(Math.sin(lat) * Math.cos(eps) + Math.cos(lat) * Math.sin(eps) * Math.sin(lon)) * 180 / Math.PI;
+  const phase = MoonPhase(date);
+  return { moonLon: norm(moon.lon), sunLon: norm(sun.elon), anomaly: phase, node, decl, distAu: moon.dist };
 }
 
 export function dayTypeOf(zodiac: number): DayType {
@@ -96,11 +99,10 @@ export function esoSnap(timeMs: number, birthNumber = 5): EsoSnap {
   const digit = dateNumber(timeMs);
   const astro = moonSun(timeMs);
   const prev = moonSun(timeMs - DAY);
-  const elongation = norm(astro.moonLon - astro.sunLon);
-  const moonPhase = elongation / 360;
-  const anomalyRad = (astro.anomaly * Math.PI) / 180;
-  const perigee = Math.cos(anomalyRad);
-  const spring = (1 + Math.cos((2 * Math.PI * (moonPhase * SYNODIC)) / (SYNODIC / 2))) / 2;
+  const moonPhase = norm(astro.anomaly) / 360;
+  const meanDist = 0.00257;
+  const perigee = Math.max(-1, Math.min(1, (meanDist - astro.distAu) / 0.0003));
+  const spring = (1 + Math.cos(4 * Math.PI * moonPhase)) / 2;
   const tideHours = 12.420601;
   const tideAngle = ((2 * Math.PI * timeMs) / (tideHours * 3600000));
   const tide = Math.cos(tideAngle) * (0.7 + 0.3 * spring) * (1 + 0.1 * perigee);

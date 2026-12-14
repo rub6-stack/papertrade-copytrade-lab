@@ -18,6 +18,7 @@ export interface AppConfig {
   evolutionAccelMs: number;
   variantCap: number;
   livePollMs: number;
+  sqlitePath: string;
 }
 
 function num(name: string, fallback: number): number {
@@ -50,5 +51,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     evolutionAccelMs: num("EVOLUTION_ACCEL_MS", 0),
     variantCap: Math.min(48, Math.max(4, num("VARIANT_CAP", 12))),
     livePollMs: Math.max(5000, num("LIVE_POLL_MS", 20000)),
+    sqlitePath: env.SQLITE_PATH || "./data/eendjes.db",
   };
 }

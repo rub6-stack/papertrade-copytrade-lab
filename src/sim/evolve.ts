@@ -1,5 +1,5 @@
 import type { Bar, FlowBar } from "../data/types.js";
-import { tactics } from "../tactics/registry.js";
+import { allTactics } from "../tactics/pool.js";
 import { runTactic, type RunOptions, type TapeAux, type Tactic } from "./engine.js";
 
 export interface KillNote {
@@ -47,7 +47,8 @@ export function mutateParams(tactic: Tactic, params: Record<string, number>, rng
 export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<RunOptions, "startingEquity" | "params"> & { startingEquity: number }, windowMs: number, seed = 7): EvoResult {
   const rng = mulberry(seed);
   const kills: KillNote[] = [];
-  let members: Member[] = tactics.map((tactic, index) => ({
+  const tactics = allTactics();
+  let members: Member[] = tactics.map((tactic) => ({
     uid: `${tactic.id}-g0`,
     tacticId: tactic.id,
     name: tactic.name,
@@ -70,7 +71,7 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
         aux,
         entryNotBefore: from,
       });
-      const weekPnl = result.equity - member.equity;
+      const weekPnl = result.equity - result.injected;
       if (weekPnl < 0) {
         kills.push({
           at: to,
@@ -78,7 +79,9 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
           name: member.name,
           generation: member.generation,
           weekPnl,
-          reason: `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
+          reason: result.refills > 0
+            ? `weekresultaat ${weekPnl.toFixed(2)} na kosten, ${result.refills}× bijgevuld`
+            : `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
         });
         const parent = tactics[rng() % tactics.length];
         const born: Member = {

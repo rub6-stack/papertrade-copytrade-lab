@@ -3,6 +3,8 @@ import {
   bustMove,
   isOffhours,
   LATENCY_ON_STOP_OR_TIME,
+  MIN_MARGIN_USD,
+  MIN_NOTIONAL_USD,
   settle,
   venueAllows,
 } from "../settle/ptsettle.js";
@@ -85,11 +87,18 @@ export interface RunResult {
   netBps: number | null;
   is: SliceStats;
   oos: SliceStats;
-  curve: { t: number; eq: number }[];
+  /** Current equity after any refill. */
+  curve: { t: number; eq: number; net: number }[];
+  /** Times the account was refilled to the starting stake. */
+  refillMarks: { t: number }[];
+  refills: number;
+  /** starting stake + 1000 for every refill. */
+  injected: number;
   drawdown: { t: number; dd: number }[];
   trades: TradeMark[];
   skippedLimits: number;
   notes: string[];
+  open: { side: Side; entry: number; margin: number; leverage: number } | null;
 }
 
 export interface SliceStats {
@@ -111,6 +120,8 @@ export interface RunOptions {
   hlMaxLev?: number;
   entryNotBefore?: number;
   aux?: TapeAux;
+  /** Leave the last position open so a live mid can bust it on the next tick. */
+  keepOpen?: boolean;
 }
 
 interface Position {
@@ -186,6 +197,8 @@ function hlExit(pos: Position, exitPrice: number, reason: TradeMark["reason"], c
 }
 
 function resolveBar(pos: Position, bar: Bar): { reason: TradeMark["reason"]; price: number } | null {
+  // Wick path. If the candle reaches both the stop and the bust, the bust wins:
+  // that is the worse fill, and we cannot see which print came first.
   const adverse = pos.side === 1 ? (pos.entry - bar.l) / pos.entry : (bar.h - pos.entry) / pos.entry;
   const favorable = pos.side === 1 ? (bar.h - pos.entry) / pos.entry : (pos.entry - bar.l) / pos.entry;
   const bust = bustMove(pos.leverage);
@@ -225,10 +238,13 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     smartDir: [],
   };
   let cash = options.startingEquity;
+  let injected = options.startingEquity;
+  let refills = 0;
+  const refillMarks: { t: number }[] = [];
   const positions: Position[] = [];
   const pending: Pending[] = [];
   const trades: TradeMark[] = [];
-  const curve: { t: number; eq: number }[] = [];
+  const curve: { t: number; eq: number; net: number }[] = [];
   let skippedLimits = 0;
   let tradeCount = 0;
   let dayKey = "";
@@ -247,6 +263,23 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       else pnl += settle(raw, pos.margin, pos.leverage, coin, isOffhours(bars[markIndex].t), false);
     }
     return cash + locked + pnl;
+  };
+
+  const minCash = (): number => {
+    const lev = Math.max(1, options.leverage ?? tactic.defaultLeverage);
+    return Math.max(MIN_MARGIN_USD, MIN_NOTIONAL_USD / lev);
+  };
+
+  /** After a full wipe, or when cash can no longer open a legal trade, put 1000 back and count a life. */
+  const maybeRefill = (time: number) => {
+    if (positions.length > 0) return;
+    if (cash > 0 && cash + 1e-6 >= minCash()) return;
+    refills += 1;
+    cash = options.startingEquity;
+    injected += options.startingEquity;
+    dayStartEq = options.startingEquity;
+    pending.length = 0;
+    refillMarks.push({ t: time });
   };
 
   const closePos = (pos: Position, index: number, reason: TradeMark["reason"], price: number) => {
@@ -319,8 +352,9 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       }
     }
 
+    maybeRefill(bar.t);
     const eq = equityNow(i);
-    curve.push({ t: bar.t, eq });
+    curve.push({ t: bar.t, eq, net: eq - injected });
     const halted = eq <= dayStartEq * (1 - (params.dailyLossCapPct ?? 3) / 100);
     if (halted || positions.length > 0 || (options.entryNotBefore != null && bar.t < options.entryNotBefore)) continue;
 
@@ -344,19 +378,28 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     tradeCount += 1;
   }
 
-  for (let p = positions.length - 1; p >= 0; p--) {
-    const pos = positions[p];
-    closePos(pos, bars.length - 1, "time", bars[bars.length - 1].c);
-    positions.splice(p, 1);
+  const open = positions[0]
+    ? { side: positions[0].side, entry: positions[0].entry, margin: positions[0].margin, leverage: positions[0].leverage }
+    : null;
+  if (!options.keepOpen) {
+    for (let p = positions.length - 1; p >= 0; p--) {
+      const pos = positions[p];
+      closePos(pos, bars.length - 1, "time", bars[bars.length - 1].c);
+      positions.splice(p, 1);
+    }
   }
 
-  const endEq = cash;
-  if (curve.length) curve[curve.length - 1].eq = endEq;
-  let peak = options.startingEquity;
+  maybeRefill(bars[bars.length - 1]?.t ?? 0);
+  const endEq = options.keepOpen && bars.length ? equityNow(bars.length - 1) : cash;
+  if (curve.length) {
+    curve[curve.length - 1].eq = endEq;
+    curve[curve.length - 1].net = endEq - injected;
+  }
+  let peak = 0;
   let maxDd = 0;
   const drawdown = curve.map((point) => {
-    peak = Math.max(peak, point.eq);
-    const dd = peak > 0 ? (peak - point.eq) / peak : 0;
+    peak = Math.max(peak, point.net);
+    const dd = peak - point.net;
     maxDd = Math.max(maxDd, dd);
     return { t: point.t, dd };
   });
@@ -366,12 +409,17 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
   if (skippedLimits > 0) {
     notes.push(`${skippedLimits} orders overgeslagen: onder de Papertrade-minimums ($10 margin, $500 notional) of te weinig cash.`);
   }
+  if (refills > 0) {
+    notes.push(`${refills}× bijgevuld naar ${options.startingEquity}. Ingelegd ${injected}. Netto ${endEq - injected}.`);
+  }
   return {
     id: tactic.id,
     name: tactic.name,
     start: options.startingEquity,
     equity: endEq,
-    pnl: endEq - options.startingEquity,
+    pnl: endEq - injected,
+    refills,
+    injected,
     maxDrawdown: maxDd,
     n: all.n,
     wins: trades.filter((t) => t.netPnl > 0).length,
@@ -383,9 +431,11 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     is: sliceStats(trades, bars[0]?.t ?? 0, split),
     oos: sliceStats(trades, split, end),
     curve,
+    refillMarks,
     drawdown,
     trades,
     skippedLimits,
     notes,
+    open: options.keepOpen ? open : null,
   };
 }

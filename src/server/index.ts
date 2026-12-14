@@ -24,6 +24,18 @@ app.get("/api/state", (_req, res) => {
   res.json(hub.state);
 });
 
+app.post("/api/spawn", express.json(), (req, res) => {
+  const feature = String(req.body?.feature ?? "");
+  const target = String(req.body?.target ?? "ret1");
+  const side = req.body?.side === -1 ? -1 : 1;
+  if (!feature) {
+    res.status(400).json({ error: "feature ontbreekt" });
+    return;
+  }
+  hub.spawn(feature, target, side);
+  res.json({ ok: true, simulationOnly: true });
+});
+
 app.get("/api/coin/:coin", async (req, res) => {
   const coin = req.params.coin?.toUpperCase();
   if (coin !== "BTC" && coin !== "ETH") {

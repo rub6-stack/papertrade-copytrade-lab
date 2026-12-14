@@ -45,10 +45,10 @@ export function impactScale(move: number, coin = "BTC", offhours = false): numbe
   return (1 - base) / (1 + 1 / (mv * rm) + ref / (1e6 * mv * posm));
 }
 
-export function winPayout(move: number, notional: number, coin = "BTC", offhours = false, builderFee = 0): number {
+export function winPayout(move: number, notional: number, coin = "BTC", offhours = false, builderFee = 0, holdbackScale = 1): number {
   const spec = INSTR[coin] ?? INSTR.BTC;
   const [base, rm, ref, posm] = spec;
-  const mv = move - DEADBAND - holdback(move, offhours);
+  const mv = move - DEADBAND - holdback(move, offhours) * holdbackScale;
   if (mv <= 0) return 0;
   const scale = (1 - base) / (1 + 1 / (mv * rm) + ref / (1e6 * mv * posm));
   return mv * notional * scale * (1 - WIN_FEE - builderFee);
@@ -66,10 +66,11 @@ export function settle(
   coin = "BTC",
   offhours = false,
   liquidated = false,
+  holdbackScale = 1,
 ): number {
   if (liquidated) return -margin;
   const notional = margin * lev;
-  if (signedMove > 0) return winPayout(signedMove, notional, coin, offhours);
+  if (signedMove > 0) return winPayout(signedMove, notional, coin, offhours, 0, holdbackScale);
   return Math.max(signedMove * notional, -margin);
 }
 
