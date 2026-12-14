@@ -6,6 +6,8 @@ export interface AppConfig {
   hyperliquidInfoUrl: string;
   hyperliquidWsUrl: string;
   hyperEvmRpcUrl: string;
+  hyperEvmRpcs: string[];
+  indexChunk: number;
   papertradeHttp: string;
   papertradeExchange: string;
   eventsFile: string;
@@ -39,6 +41,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     hyperliquidInfoUrl: env.HYPERLIQUID_INFO_URL || "https://api.hyperliquid.xyz/info",
     hyperliquidWsUrl: env.HYPERLIQUID_WS_URL || "wss://api.hyperliquid.xyz/ws",
     hyperEvmRpcUrl: env.HYPEREVM_RPC_URL || "https://rpc.hyperliquid.xyz/evm",
+    hyperEvmRpcs: (env.HYPEREVM_RPCS || "https://rpc.hyperliquid.xyz/evm,https://hyperliquid.drpc.org").split(",").map((item) => item.trim()).filter(Boolean),
+    indexChunk: Math.min(400, Math.max(20, num("INDEX_CHUNK", 120))),
     papertradeHttp: env.PAPERTRADE_HTTP || "https://exchange.papertrade.xyz",
     papertradeExchange: (env.PAPERTRADE_EXCHANGE || "0x6cd5661646289fb6e65ea5c032310fded797d0a2").toLowerCase(),
     eventsFile: env.PAPERTRADE_EVENTS_FILE || "",

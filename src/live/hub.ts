@@ -2,6 +2,7 @@ import type { AppConfig } from "../config.js";
 import { ratioSides, smartDirs } from "../data/cohorts.js";
 import { apeBuckets, buildFlow, ratioScatter } from "../data/prepare.js";
 import WebSocket from "ws";
+import { backoffMs, isRateLimit, launchBlock, nextChunk, pickRpc, resumeCursor, type IndexProgress } from "../data/indexer.js";
 import { loadBars, loadChainEvents, loadTape, type Tape } from "../data/load.js";
 import { openStore, type EventStore } from "../data/store.js";
 import { floorMinute } from "../data/prepare.js";
@@ -78,6 +79,11 @@ export interface PublicState {
   validation: SettleCheck | null;
   storeMode: string;
   liveMid: boolean;
+  index: IndexProgress | null;
+  candles: { t: number; o: number; h: number; l: number; c: number }[];
+  tapeRows: { time: number; kind: string; coin: string; side: number; price: number; wallet: string; leverage: number }[];
+  change24h: number | null;
+  latencyMs: number | null;
 }
 
 function down<T>(rows: T[], max = 220): T[] {
@@ -155,6 +161,11 @@ export class Hub {
   private tick: NodeJS.Timeout | null = null;
   private store: EventStore;
   private backfilling = false;
+  private attempt = 0;
+  private rtt: number | null = null;
+  private index: IndexProgress | null = null;
+  private listeners = new Set<(state: PublicState) => void>();
+  private tickListeners = new Set<(tick: { coin: Coin; price: number; at: number; latencyMs: number | null; change24h: number | null }) => void>();
 
   constructor(private readonly config: AppConfig) {
     this.store = openStore(config.sqlitePath);
@@ -165,23 +176,47 @@ export class Hub {
     this.connectMids();
     void this.refresh(true);
     this.timer = setInterval(() => void this.refresh(false), this.config.livePollMs);
-    setInterval(() => void this.backfillPage(), 12000);
+    setInterval(() => void this.backfillPage(), 2500);
+  }
+
+  subscribe(fn: (state: PublicState) => void): void {
+    this.listeners.add(fn);
+  }
+
+  subscribeTicks(fn: (tick: { coin: Coin; price: number; at: number; latencyMs: number | null; change24h: number | null }) => void): void {
+    this.tickListeners.add(fn);
+  }
+
+  private emit(state: PublicState): void {
+    this.state = state;
+    for (const fn of this.listeners) fn(state);
   }
 
   spawn(feature: string, target: string, side: 1 | -1): void {
     spawnFromFinding(feature, target, side);
-    if (this.tape) this.state = this.compute(this.tape, this.state.coin, false);
+    if (this.tape) this.emit(this.compute(this.tape, this.state.coin, false));
   }
 
   private connectMids(): void {
     const open = () => {
       const socket = new WebSocket(this.config.hyperliquidWsUrl);
+      let pingAt = 0;
+      const ping = () => {
+        pingAt = Date.now();
+        socket.send(JSON.stringify({ method: "ping" }));
+      };
       socket.on("open", () => {
         socket.send(JSON.stringify({ method: "subscribe", subscription: { type: "allMids" } }));
+        ping();
+        setInterval(ping, 5000);
       });
       socket.on("message", (raw) => {
         try {
-          const msg = JSON.parse(raw.toString()) as { data?: { mids?: Record<string, string> } };
+          const msg = JSON.parse(raw.toString()) as { channel?: string; data?: { mids?: Record<string, string> } };
+          if (msg.channel === "pong" && pingAt) {
+            this.rtt = Date.now() - pingAt;
+            return;
+          }
           const px = Number(msg.data?.mids?.[this.state.coin]);
           if (!(px > 0)) return;
           this.mid = px;
@@ -191,10 +226,13 @@ export class Hub {
             last.h = Math.max(last.h, px);
             last.l = Math.min(last.l, px);
           }
+          for (const fn of this.tickListeners) {
+            fn({ coin: this.state.coin, price: px, at: Date.now(), latencyMs: this.rtt, change24h: this.state.change24h });
+          }
           if (this.tick) return;
           this.tick = setTimeout(() => {
             this.tick = null;
-            if (this.tape && !this.loading) this.state = this.compute(this.tape, this.state.coin, true);
+            if (this.tape && !this.loading) this.emit(this.compute(this.tape, this.state.coin, true));
           }, 1000);
         } catch {
           /* public mid payload, ignore malformed frames */
@@ -209,18 +247,63 @@ export class Hub {
   private async backfillPage(): Promise<void> {
     if (this.backfilling) return;
     this.backfilling = true;
+    const rpcUrl = pickRpc(this.config.hyperEvmRpcs, this.attempt);
     try {
-      const cursor = Number(this.store.getMeta("backfill") || "0");
-      if (!cursor) return;
-      const floor = cursor - Math.min(400000, this.config.chainLookbackBlocks * 8);
-      if (cursor <= floor) return;
-      const page = await loadChainEvents(this.config, { fromBlock: Math.max(0, cursor - 900), toBlock: cursor - 1 });
-      this.store.upsert(page.events);
-      this.store.setMeta("backfill", String(page.fromBlock));
-    } catch {
-      /* backfill continues next tick */
+      const head = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+        signal: AbortSignal.timeout(12000),
+      }).then((res) => res.json() as Promise<{ result?: string; error?: { message?: string } }>);
+      if (head.error) throw new Error(head.error.message || "rpc");
+      const headBlock = Number(head.result ?? 0);
+      if (!(headBlock > 0)) return;
+      if (!this.store.getMeta("forward")) this.store.setMeta("forward", String(headBlock));
+      const forward = Number(this.store.getMeta("forward"));
+      if (headBlock > forward) {
+        const to = Math.min(headBlock, forward + this.config.indexChunk);
+        const page = await loadChainEvents(this.config, { fromBlock: forward + 1, toBlock: to }, rpcUrl);
+        this.store.upsert(page.events);
+        this.store.setMeta("forward", String(to));
+      }
+      const target = launchBlock(headBlock, Date.now());
+      const cursor = resumeCursor(this.store.getMeta("backfill"), headBlock);
+      const chunk = nextChunk(cursor, target, this.config.indexChunk);
+      if (chunk) {
+        const page = await loadChainEvents(this.config, { fromBlock: chunk.from, toBlock: chunk.to }, rpcUrl);
+        this.store.upsert(page.events);
+        this.store.setMeta("backfill", String(chunk.from));
+      }
+      this.attempt = 0;
+      this.index = {
+        cursor: Number(this.store.getMeta("backfill") || headBlock),
+        target,
+        head: headBlock,
+        events: this.store.count(),
+        rpc: rpcUrl,
+        attempt: 0,
+        lastError: null,
+        updatedAt: Date.now(),
+      };
+      if (this.tape) {
+        this.tape = { ...this.tape, events: this.store.all(), coverage: "chain" };
+      }
+    } catch (error) {
+      this.attempt += 1;
+      this.index = {
+        cursor: Number(this.store.getMeta("backfill") || 0),
+        target: this.index?.target ?? 0,
+        head: this.index?.head ?? 0,
+        events: this.store.count(),
+        rpc: rpcUrl,
+        attempt: this.attempt,
+        lastError: error instanceof Error ? error.message : "rpc",
+        updatedAt: Date.now(),
+      };
+      if (isRateLimit(error)) await new Promise((resolve) => setTimeout(resolve, backoffMs(this.attempt)));
     } finally {
       this.backfilling = false;
+      if (this.index) this.emit({ ...this.state, index: this.index, eventCount: this.store.count(), storeMode: this.store.mode });
     }
   }
 
@@ -262,6 +345,11 @@ export class Hub {
       validation: null,
       storeMode: "memory",
       liveMid: false,
+      index: null,
+      candles: [],
+      tapeRows: [],
+      change24h: null,
+      latencyMs: null,
     };
   }
 
@@ -271,20 +359,11 @@ export class Hub {
     const coin = this.state.coin;
     try {
       if (full || !this.tape || Date.now() - this.loadedAt > 5 * 60_000) {
-        this.tape = await loadTape(this.config, coin);
+        this.tape = await loadTape(this.config, coin, { skipChain: true });
         this.store.upsert(this.tape.events);
         const stored = this.store.all();
         if (stored.length >= this.tape.events.length) {
           this.tape = { ...this.tape, events: stored, coverage: stored.length ? "chain" : this.tape.coverage };
-        }
-        if (!this.store.getMeta("backfill")) {
-          const head = await fetch(this.config.hyperEvmRpcUrl, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
-          }).then((res) => res.json() as Promise<{ result?: string }>).catch(() => ({ result: "0x0" }));
-          const latest = Number(head.result ?? 0);
-          this.store.setMeta("backfill", String(Math.max(0, latest - this.config.chainLookbackBlocks)));
         }
         this.loadedAt = Date.now();
       } else {
@@ -295,7 +374,7 @@ export class Hub {
           this.tape = { ...this.tape, priceError: error instanceof Error ? error.message : "koersfout" };
         }
       }
-      this.state = this.compute(this.tape, coin, false);
+      this.emit(this.compute(this.tape, coin, false));
     } catch (error) {
       this.state = { ...this.state, ready: true, error: error instanceof Error ? error.message : "laden mislukt", updatedAt: Date.now() };
     } finally {
@@ -351,7 +430,7 @@ export class Hub {
     });
     const windowMs = this.config.evolutionAccelMs > 0 ? this.config.evolutionAccelMs : this.config.evolutionWindowMs;
     const evolved = fast ? { members: [], kills: this.state.kills.map((kill) => ({ ...kill, id: kill.name })) } : (bars.length > 40 ? evolve(bars, flow, aux, base, windowMs) : { members: [], kills: [] });
-    const findings = fast ? this.state.findings : scanCorrelations(bars, flow).slice(0, 24);
+    const findings = fast ? this.state.findings : scanCorrelations(bars, flow);
     const validation = fast ? this.state.validation : checkSettlement(tape.events);
     const scatter: { x: number; y: number }[] = [];
     for (let i = Math.max(0, flow.length - 400); i < flow.length - 1; i++) {
@@ -394,6 +473,30 @@ export class Hub {
       validation,
       storeMode: this.store.mode,
       liveMid: this.mid != null,
+      index: this.index,
+      candles: bars.slice(-400).map((bar) => ({ t: bar.t, o: bar.o, h: bar.h, l: bar.l, c: bar.c })),
+      tapeRows: [...tape.events].sort((a, b) => b.time - a.time).slice(0, 40).map((event) => ({
+        time: event.time,
+        kind: event.kind,
+        coin: event.coin,
+        side: event.side,
+        price: event.price,
+        wallet: event.wallet,
+        leverage: event.leverage,
+      })),
+      change24h: change24(bars, this.mid ?? bars.at(-1)?.c ?? null),
+      latencyMs: this.rtt,
     };
   }
+}
+
+function change24(bars: { t: number; c: number }[], price: number | null): number | null {
+  if (!bars.length || !(price && price > 0)) return null;
+  const end = bars[bars.length - 1].t;
+  const start = bars[0].t;
+  if (end - start < 20 * 3600 * 1000) return null;
+  const cutoff = end - 24 * 3600 * 1000;
+  const ref = bars.find((bar) => bar.t >= cutoff) ?? bars[0];
+  if (!(ref.c > 0)) return null;
+  return (price - ref.c) / ref.c;
 }

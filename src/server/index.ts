@@ -60,16 +60,20 @@ app.use((req, res, next) => {
 
 const server = createServer(app);
 const sockets = new WebSocketServer({ server, path: "/ws" });
-sockets.on("connection", (socket) => {
-  socket.send(JSON.stringify(hub.state));
-});
 
-setInterval(() => {
-  const payload = JSON.stringify(hub.state);
+function broadcast(payload: unknown): void {
+  const text = JSON.stringify(payload);
   for (const socket of sockets.clients) {
-    if (socket.readyState === socket.OPEN) socket.send(payload);
+    if (socket.readyState === socket.OPEN) socket.send(text);
   }
-}, 5000);
+}
+
+hub.subscribe((state) => broadcast({ type: "state", state }));
+hub.subscribeTicks((tick) => broadcast({ type: "tick", tick }));
+sockets.on("connection", (socket) => {
+  socket.send(JSON.stringify({ type: "state", state: hub.state }));
+});
+setInterval(() => broadcast({ type: "ping", at: Date.now() }), 25000);
 
 server.listen(config.port, "0.0.0.0", () => {
   console.log(`eendjeslab simulatie op :${config.port} (geen orders, geen wallet)`);
