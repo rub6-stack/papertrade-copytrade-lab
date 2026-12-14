@@ -50,6 +50,10 @@ Als het saldo op is, of te klein voor een legale order (minimaal €10 margin en
 
 De maanlengte is een korte Meeus-achtige benadering. Goed genoeg voor dierenriem en springtij, niet voor navigatie.
 
+## Engine room
+
+The main screen is the Eendjes Engine: a reactor whose color and pulse follow total net PnL and recent mid volatility, with one thruster per eendje. Green is profit, red is loss, a ring flares on a liquidation, and −1/−2 is the refill count. Dead modules are ejected. Telemetry is RPM (trades per minute), temperature (drawdown), and fuel (equity versus injected capital). The scanner is a radar; only an `echt` anomaly can install a new module. DETAIL still has the numbers.
+
 ## Scherper
 
 - Live prijs is de Hyperliquid-mid (`allMids` websocket, ongeveer elke seconde). Binance 1m is alleen backfill als de historie langer moet, of als de mid ontbreekt.
