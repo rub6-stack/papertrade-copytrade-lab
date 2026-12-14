@@ -58,6 +58,18 @@ export function bustMove(lev: number): number {
   return Math.max(1 / lev - LIQ_BUFFER, 0);
 }
 
+/** Margin for a 1000× trade: 1% of equity, never under the $10 venue floor. */
+export function highLevStake(equity: number, stakePct = 0.01): number {
+  return Math.max(MIN_MARGIN_USD, equity * stakePct);
+}
+
+/** Stop sits inside the bust. Take-profit is `rr` times that stop. */
+export function highLevExits(leverage: number, slBps = 4, rr = 3): { slBps: number; tpBps: number; bustBps: number } {
+  const bustBps = bustMove(leverage) * 1e4;
+  const sl = Math.min(slBps, Math.max(0.5, bustBps - 1));
+  return { slBps: sl, tpBps: sl * rr, bustBps };
+}
+
 /** Net PnL in USD. `liquidated` forfeits the whole margin (the 2% liq fee is carved from that margin, not added). */
 export function settle(
   signedMove: number,

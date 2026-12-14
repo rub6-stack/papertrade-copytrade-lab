@@ -165,23 +165,25 @@ export const tactics: Tactic[] = [
     name: "Giga-ape",
     family: "eendje",
     blurb: "Veel kleine instappen achter elkaar. Elke clip wordt apart afgerekend.",
-    honest: "Op Papertrade hangt de haircut niet aan de ordergrootte. Extra kost zit in elke aparte close (deadband, 1 bps op een tijd-exit) en in aparte busts. Bij €1000 past een 1000× clip alleen als de margin minstens €10 is.",
+    honest: "1000× met een kleine inzet per clip: max($10, 1% van de equity). Stop binnen de bust, take-profit op de RR. De haircut wordt per clip afgerekend.",
     defaultLeverage: 1000,
-    params: { zMin: 2, clips: 8, clipMargin: 10, hold: 5, sl: 30, dailyLossCapPct: 3 },
-    paramSpace: space([["zMin", 1, 4, 1], ["clips", 2, 12, 1], ["clipMargin", 10, 40, 5], ["hold", 2, 15, 1]]),
+    params: { zMin: 2, clips: 4, stakePct: 0.01, slBps: 4, rr: 3, hold: 5, dailyLossCapPct: 3 },
+    paramSpace: [
+      ...space([["zMin", 1, 4, 1], ["clips", 2, 8, 1], ["hold", 2, 15, 1]]),
+      { key: "stakePct", min: 0.01, max: 0.05, step: 0.01, values: [0.01, 0.02, 0.05] },
+      { key: "rr", min: 2, max: 5, step: 1, values: [2, 3, 5] },
+    ],
     decide(ctx) {
       const f = ctx.flow[ctx.i];
       if (!f?.apeZ || f.imb == null || f.imb === 0) return null;
       if (f.apeZ < num(ctx, "zMin", 2)) return null;
       const side: Side = f.imb > 0 ? 1 : -1;
-      return plan(side, num(ctx, "leverage", 1000), {
-        margin: num(ctx, "clipMargin", 10),
-        clips: num(ctx, "clips", 8),
+      return plan(side, 1000, {
+        clips: num(ctx, "clips", 4),
         clipEvery: 1,
         tpBps: null,
-        slBps: num(ctx, "sl", 30),
+        slBps: num(ctx, "slBps", 4),
         timeBars: num(ctx, "hold", 5),
-        notionalFrac: undefined,
       });
     },
   },
@@ -387,18 +389,20 @@ export const tactics: Tactic[] = [
     id: "eso-doombot",
     name: "Doombot 1000×",
     family: "eendje",
-    blurb: "1000× Illuminati-Rothschild-Freemason-Ultra-69. All-in als de tekens samenvallen, er snel weer uit.",
-    honest: "Maximale agressie, geen complot dat hier geld verdient. Vaste 1000× en de hele equity als margin: ~5 bps de verkeerde kant en de 1000 is weg. Zelfde weektoets als de munt. Wie na kosten niet wint, gaat eruit.",
+    blurb: "1000× met kleine inzet. Stop binnen de bust, doel minstens 3× die afstand.",
+    honest: "Niet all-in. Margin is max($10, 1% van de equity), dus $10 is $10k nominaal. De bust zit op ~5 bps; de stop zit daarvoor. Bijvullen alleen als het saldo onder het venue-minimum zakt.",
     defaultLeverage: 1000,
     params: {
       wNum: 1, wClock: 1, wBeast: 1, w69: 1, wMoon: 1, wTide: 1, wBio: 1, wGann: 1, wNode: 1,
-      threshold: 3, hold: 3, dailyLossCapPct: 3,
+      threshold: 3, hold: 3, stakePct: 0.01, slBps: 4, rr: 3, dailyLossCapPct: 3,
     },
-    paramSpace: space([
-      ["wNum", 0, 3, 0.5], ["wClock", 0, 3, 0.5], ["wBeast", 0, 3, 0.5], ["w69", 0, 3, 0.5],
-      ["wMoon", 0, 3, 0.5], ["wTide", 0, 3, 0.5], ["wBio", 0, 3, 0.5], ["wGann", 0, 3, 0.5],
-      ["wNode", 0, 3, 0.5], ["threshold", 2, 6, 0.5], ["hold", 1, 8, 1],
-    ]),
+    paramSpace: [
+      ...space([
+        ["wNum", 0, 3, 0.5], ["wClock", 0, 3, 0.5], ["threshold", 2, 6, 0.5], ["hold", 1, 8, 1], ["slBps", 3, 4, 1],
+      ]),
+      { key: "stakePct", min: 0.01, max: 0.05, step: 0.01, values: [0.01, 0.02, 0.05] },
+      { key: "rr", min: 2, max: 5, step: 1, values: [2, 3, 5] },
+    ],
     decide(ctx) {
       if (ctx.i < 8 || ctx.equity < 10) return null;
       if (ctx.i - Number(ctx.memory.doom ?? -100) < num(ctx, "hold", 3)) return null;
@@ -425,9 +429,8 @@ export const tactics: Tactic[] = [
       if (Math.abs(vote) < num(ctx, "threshold", 3)) return null;
       ctx.memory.doom = ctx.i;
       return plan(vote > 0 ? 1 : -1, 1000, {
-        margin: ctx.equity,
         tpBps: null,
-        slBps: 8,
+        slBps: num(ctx, "slBps", 4),
         timeBars: num(ctx, "hold", 3),
         tag: "doombot",
       });

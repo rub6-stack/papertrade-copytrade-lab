@@ -34,10 +34,18 @@ function mulberry(seed: number): () => number {
   };
 }
 
+export function weekScore(leverage: number, result: { liveN: number; liveNet: number; equity: number; injected: number }): number {
+  return leverage >= 1000 && result.liveN >= 30 ? result.liveNet : result.equity - result.injected;
+}
+
 export function mutateParams(tactic: Tactic, params: Record<string, number>, rng: () => number): Record<string, number> {
   const next = { ...params };
   if (!tactic.paramSpace.length) return next;
   const slot = tactic.paramSpace[rng() % tactic.paramSpace.length];
+  if (slot.values?.length) {
+    next[slot.key] = slot.values[rng() % slot.values.length];
+    return next;
+  }
   const steps = Math.max(1, Math.round((slot.max - slot.min) / slot.step));
   const index = Math.min(steps, Math.max(0, Math.round(((next[slot.key] ?? slot.min) - slot.min) / slot.step) + (rng() % 3) - 1));
   next[slot.key] = Math.round((slot.min + index * slot.step) * 1000) / 1000;
@@ -53,7 +61,7 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
     tacticId: tactic.id,
     name: tactic.name,
     generation: 0,
-    params: { ...tactic.params },
+    params: seedRisk(tactic, bars, flow, base, aux),
     equity: base.startingEquity,
   }));
   if (bars.length < 10) return { members, kills, windowMs };
@@ -71,7 +79,8 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
         aux,
         entryNotBefore: from,
       });
-      const weekPnl = result.equity - result.injected;
+      const useLive = tactic.defaultLeverage >= 1000 && result.liveN >= 30;
+      const weekPnl = weekScore(tactic.defaultLeverage, result);
       if (weekPnl < 0) {
         kills.push({
           at: to,
@@ -79,9 +88,11 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
           name: member.name,
           generation: member.generation,
           weekPnl,
-          reason: result.refills > 0
-            ? `weekresultaat ${weekPnl.toFixed(2)} na kosten, ${result.refills}× bijgevuld`
-            : `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
+          reason: useLive
+            ? `live-tick netto ${weekPnl.toFixed(2)} na ${result.liveN} ticks`
+            : result.refills > 0
+              ? `weekresultaat ${weekPnl.toFixed(2)} na kosten, ${result.refills}× bijgevuld`
+              : `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
         });
         const parent = tactics[rng() % tactics.length];
         const born: Member = {
@@ -101,6 +112,40 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
     if (to === end) break;
   }
   return { members, kills, windowMs };
+}
+
+function discreteCombos(tactic: Tactic): Record<string, number>[] {
+  const slots = tactic.paramSpace.filter((slot) => slot.values?.length);
+  if (!slots.length) return [];
+  let combos: Record<string, number>[] = [{}];
+  for (const slot of slots) {
+    combos = combos.flatMap((combo) => slot.values!.map((value) => ({ ...combo, [slot.key]: value })));
+    if (combos.length > 12) return combos.slice(0, 12);
+  }
+  return combos;
+}
+
+function seedRisk(
+  tactic: Tactic,
+  bars: Bar[],
+  flow: FlowBar[],
+  base: Omit<RunOptions, "startingEquity" | "params"> & { startingEquity: number },
+  aux: TapeAux,
+): Record<string, number> {
+  const combos = discreteCombos(tactic);
+  if (combos.length <= 1 || bars.length < 30 || tactic.defaultLeverage < 1000) return { ...tactic.params };
+  const cut = Math.max(10, Math.floor(bars.length * 0.6));
+  let best = { ...tactic.params };
+  let bestNet = -Infinity;
+  for (const extra of combos) {
+    const params = { ...tactic.params, ...extra };
+    const result = runTactic(tactic, bars.slice(0, cut), flow.slice(0, cut), { ...base, params, aux });
+    if (result.pnl > bestNet) {
+      bestNet = result.pnl;
+      best = params;
+    }
+  }
+  return best;
 }
 
 export function variantSample(tactic: Tactic, cap: number, seed = 3): Record<string, number>[] {

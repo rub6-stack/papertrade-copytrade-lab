@@ -59,6 +59,12 @@ function signed(value: bigint): number {
 }
 
 export async function loadBars(config: AppConfig, coin: Coin): Promise<{ bars: Bar[]; source: string }> {
+  try {
+    const hl = await loadHlBars(config, coin);
+    if (hl.length >= 30) return { bars: hl.slice(-config.candleLimit), source: "Hyperliquid candleSnapshot" };
+  } catch {
+    /* Binance backfill below */
+  }
   const symbol = coin === "BTC" ? "BTCUSDT" : "ETHUSDT";
   const bars: Bar[] = [];
   let end = Date.now();
@@ -116,12 +122,13 @@ async function rpc(url: string, method: string, params: unknown[]): Promise<unkn
   return body.result;
 }
 
-export async function loadChainEvents(config: AppConfig, range?: { fromBlock: number; toBlock: number }): Promise<{ events: PtEvent[]; rawLogs: number; unmatched: number; note: string; fromBlock: number; toBlock: number }> {
-  const latest = Number(await rpc(config.hyperEvmRpcUrl, "eth_blockNumber", []));
+export async function loadChainEvents(config: AppConfig, range?: { fromBlock: number; toBlock: number }, rpcUrl?: string): Promise<{ events: PtEvent[]; rawLogs: number; unmatched: number; note: string; fromBlock: number; toBlock: number }> {
+  const endpoint = rpcUrl || config.hyperEvmRpcUrl;
+  const latest = Number(await rpc(endpoint, "eth_blockNumber", []));
   const fromBlock = range ? range.fromBlock : Math.max(0, latest - config.chainLookbackBlocks);
   const endBlock = range ? Math.min(latest, range.toBlock) : latest;
-  const startBlk = (await rpc(config.hyperEvmRpcUrl, "eth_getBlockByNumber", [`0x${fromBlock.toString(16)}`, false])) as { timestamp: string };
-  const head = (await rpc(config.hyperEvmRpcUrl, "eth_getBlockByNumber", [`0x${endBlock.toString(16)}`, false])) as { timestamp: string };
+  const startBlk = (await rpc(endpoint, "eth_getBlockByNumber", [`0x${fromBlock.toString(16)}`, false])) as { timestamp: string };
+  const head = (await rpc(endpoint, "eth_getBlockByNumber", [`0x${endBlock.toString(16)}`, false])) as { timestamp: string };
   const startTs = Number(startBlk.timestamp);
   const endTs = Number(head.timestamp);
   const opens = new Map<string, OpenMem>();
@@ -130,7 +137,7 @@ export async function loadChainEvents(config: AppConfig, range?: { fromBlock: nu
   let unmatched = 0;
   for (let lo = fromBlock; lo <= endBlock; lo += 900) {
     const hi = Math.min(endBlock, lo + 899);
-    const logs = (await rpc(config.hyperEvmRpcUrl, "eth_getLogs", [{
+    const logs = (await rpc(endpoint, "eth_getLogs", [{
       address: config.papertradeExchange,
       fromBlock: `0x${lo.toString(16)}`,
       toBlock: `0x${hi.toString(16)}`,
@@ -283,7 +290,7 @@ export function mergeEvents(primary: PtEvent[], extra: PtEvent[]): PtEvent[] {
   return out;
 }
 
-export async function loadTape(config: AppConfig, coin: Coin): Promise<Tape> {
+export async function loadTape(config: AppConfig, coin: Coin, opts?: { skipChain?: boolean }): Promise<Tape> {
   const notes: string[] = [
     "Alleen simulatie. Dit proces leest publieke data en rekent niets door naar een order.",
   ];
@@ -321,7 +328,7 @@ export async function loadTape(config: AppConfig, coin: Coin): Promise<Tape> {
       notes.push(`Bestand niet leesbaar: ${error instanceof Error ? error.message : "fout"}`);
     }
   }
-  if (coverage !== "file") {
+  if (coverage !== "file" && !opts?.skipChain) {
     try {
       const chain = await loadChainEvents(config);
       events = chain.events;
