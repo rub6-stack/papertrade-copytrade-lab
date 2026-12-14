@@ -9,6 +9,9 @@ type Row = {
   equity: number;
   start: number;
   pnl: number;
+  refills: number;
+  injected: number;
+  refillMarks: { t: number }[];
   maxDrawdown: number;
   n: number;
   winRate: number | null;
@@ -20,7 +23,7 @@ type Row = {
   oosNet: number | null;
   leverage: number;
   notes: string[];
-  curve: { t: number; eq: number }[];
+  curve: { t: number; eq: number; net: number }[];
   drawdown: { t: number; dd: number }[];
   markers: { t: number; side: number; kind: string; pnl: number; lev: number }[];
 };
@@ -55,7 +58,7 @@ function euro(value: number): string {
   return `${sign}${value.toFixed(2)} euro`;
 }
 
-function LineChart({ points, color }: { points: { t: number; eq: number }[]; color: string }) {
+function LineChart({ points, color, marks }: { points: { t: number; eq: number }[]; color: string; marks?: { t: number }[] }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const node = ref.current;
@@ -71,9 +74,15 @@ function LineChart({ points, color }: { points: { t: number; eq: number }[]; col
     const data = points.map((point) => ({ time: Math.floor(point.t / 1000) as never, value: point.eq }));
     const unique = data.filter((point, index) => index === 0 || point.time !== data[index - 1].time);
     series.setData(unique);
+    const seen = new Set(unique.map((point) => point.time));
+    series.setMarkers((marks ?? []).flatMap((mark) => {
+      const time = Math.floor(mark.t / 1000) as never;
+      if (!seen.has(time)) return [];
+      return [{ time, position: "aboveBar" as const, color: "#a33b32", shape: "circle" as const, text: "†" }];
+    }));
     chart.timeScale().fitContent();
     return () => chart.remove();
-  }, [points, color]);
+  }, [points, color, marks]);
   return <div className="chart" ref={ref} />;
 }
 
@@ -150,8 +159,9 @@ export function App() {
                 <div className="track"><span style={{ width: `${(Math.abs(row.pnl) / maxAbs) * 100}%`, background: row.pnl >= 0 ? "#1f7a4d" : "#a33b32" }} /></div>
               </span>
               <span className={row.pnl >= 0 ? "pos" : "neg"}>
-                {row.equity.toFixed(0)} <small className="meta">/ {row.start.toFixed(0)}</small>
-                {row.id === "eso-doombot" && <div className="neg">liquidaties {row.liqs}</div>}
+                {euro(row.pnl)}
+                <div className="meta">saldo {row.equity.toFixed(0)}</div>
+                <div className={row.refills > 0 ? "neg" : "meta"}>−{row.refills} levens · liq {row.liqs}</div>
               </span>
             </button>
           ))}
@@ -161,14 +171,15 @@ export function App() {
       {tab === "Eendje" && selected && (
         <section className="grid2">
           <article className="card">
-            <div className="kicker">{selected.name} · {selected.leverage}× · saldo tegen start</div>
-            {selected.id === "eso-doombot" && <div className="big neg">{selected.liqs} liquidaties</div>}
-            <LineChart points={selected.curve} color={selected.pnl >= 0 ? "#1f7a4d" : "#a33b32"} />
+            <div className="kicker">{selected.name} · {selected.leverage}× · netto = saldo − ingelegd</div>
+            <div className={`big ${selected.pnl >= 0 ? "pos" : "neg"}`}>{euro(selected.pnl)}</div>
+            <p className={selected.refills > 0 ? "neg" : "meta"}>−{selected.refills} levens · {selected.liqs} liquidaties · ingelegd {selected.injected.toFixed(0)} · saldo {selected.equity.toFixed(0)}</p>
+            <LineChart points={selected.curve.map((point) => ({ t: point.t, eq: point.net }))} marks={selected.refillMarks} color={selected.pnl >= 0 ? "#1f7a4d" : "#a33b32"} />
             <p className="note" title={selected.notes.join(" ")}>{selected.honest}</p>
           </article>
           <article className="card">
-            <div className="kicker">Drawdown</div>
-            <LineChart points={selected.drawdown.map((point) => ({ t: point.t, eq: point.dd * 100 }))} color="#9a6b2f" />
+            <div className="kicker">Drawdown op de netto-lijn (euro)</div>
+            <LineChart points={selected.drawdown.map((point) => ({ t: point.t, eq: point.dd }))} color="#9a6b2f" />
             <p className="meta" title="n, win, liq, bruto, netto, IS, OOS">
               {selected.n} trades · win {selected.winRate == null ? "—" : `${(selected.winRate * 100).toFixed(0)}%`} · liq {selected.liqRate == null ? "—" : `${(selected.liqRate * 100).toFixed(0)}%`} · netto {selected.netBps == null ? "—" : `${selected.netBps.toFixed(1)} bps`} · IS {selected.isNet?.toFixed(1) ?? "—"} · OOS {selected.oosNet?.toFixed(1) ?? "—"}
             </p>

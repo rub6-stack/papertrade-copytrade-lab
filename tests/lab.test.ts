@@ -152,9 +152,36 @@ describe("doombot", () => {
       leverage: 1000,
       params: { threshold: 1, wClock: 5, wNum: 0, wBeast: 0, w69: 0, wMoon: 0, wTide: 0, wBio: 0, wGann: 0, wNode: 0, hold: 3 },
     });
-    expect(result.liqs).toBeGreaterThan(0);
-    expect(result.equity).toBeCloseTo(0, 4);
+    expect(result.liqs).toBe(1);
+    expect(result.refills).toBe(1);
+    expect(result.injected).toBe(2000);
+    expect(result.equity).toBeCloseTo(1000, 4);
+    expect(result.pnl).toBeCloseTo(-1000, 4);
     expect(result.trades.every((trade) => trade.leverage === 1000)).toBe(true);
+  });
+
+  it("busts twice, refills twice, and the net keeps both losses", () => {
+    const tactic = tactics.find((item) => item.id === "eso-doombot")!;
+    const start = Date.UTC(2026, 5, 15, 11, 3);
+    const series = bars(Array.from({ length: 74 }, () => 100), start);
+    series[9].l = 100 * (1 - 0.0006);
+    series[9].c = series[9].l;
+    series[70].l = 100 * (1 - 0.0006);
+    series[70].c = series[70].l;
+    const result = runTactic(tactic, series, flatFlow(74, start), {
+      startingEquity: 1000,
+      enforceMinSize: true,
+      costModel: "papertrade",
+      leverage: 1000,
+      params: { threshold: 1, wClock: 5, wNum: 0, wBeast: 0, w69: 0, wMoon: 0, wTide: 0, wBio: 0, wGann: 0, wNode: 0, hold: 3 },
+    });
+    expect(result.liqs).toBe(2);
+    expect(result.refills).toBe(2);
+    expect(result.injected).toBe(3000);
+    expect(result.equity).toBeCloseTo(1000, 4);
+    expect(result.pnl).toBeCloseTo(result.equity - result.injected, 6);
+    expect(result.pnl).toBeCloseTo(-2000, 4);
+    expect(result.refillMarks).toHaveLength(2);
   });
 });
 

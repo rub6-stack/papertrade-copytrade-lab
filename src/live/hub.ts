@@ -18,6 +18,9 @@ export interface RankRow {
   equity: number;
   start: number;
   pnl: number;
+  refills: number;
+  injected: number;
+  refillMarks: { t: number }[];
   maxDrawdown: number;
   n: number;
   winRate: number | null;
@@ -30,7 +33,7 @@ export interface RankRow {
   leverage: number;
   skipped: number;
   notes: string[];
-  curve: { t: number; eq: number }[];
+  curve: { t: number; eq: number; net: number }[];
   drawdown: { t: number; dd: number }[];
   markers: { t: number; side: number; kind: string; pnl: number; lev: number }[];
 }
@@ -99,6 +102,9 @@ function toRow(result: RunResult, leverage: number): RankRow {
     equity: result.equity,
     start: result.start,
     pnl: result.pnl,
+    refills: result.refills,
+    injected: result.injected,
+    refillMarks: result.refillMarks,
     maxDrawdown: result.maxDrawdown,
     n: result.n,
     winRate: result.winRate,

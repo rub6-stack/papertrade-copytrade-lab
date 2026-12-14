@@ -70,7 +70,7 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
         aux,
         entryNotBefore: from,
       });
-      const weekPnl = result.equity - member.equity;
+      const weekPnl = result.equity - result.injected;
       if (weekPnl < 0) {
         kills.push({
           at: to,
@@ -78,7 +78,9 @@ export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<Ru
           name: member.name,
           generation: member.generation,
           weekPnl,
-          reason: `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
+          reason: result.refills > 0
+            ? `weekresultaat ${weekPnl.toFixed(2)} na kosten, ${result.refills}× bijgevuld`
+            : `weekresultaat ${weekPnl.toFixed(2)} na kosten`,
         });
         const parent = tactics[rng() % tactics.length];
         const born: Member = {

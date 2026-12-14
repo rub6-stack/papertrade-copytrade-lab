@@ -3,6 +3,8 @@ import {
   bustMove,
   isOffhours,
   LATENCY_ON_STOP_OR_TIME,
+  MIN_MARGIN_USD,
+  MIN_NOTIONAL_USD,
   settle,
   venueAllows,
 } from "../settle/ptsettle.js";
@@ -85,7 +87,13 @@ export interface RunResult {
   netBps: number | null;
   is: SliceStats;
   oos: SliceStats;
-  curve: { t: number; eq: number }[];
+  /** Current equity after any refill. */
+  curve: { t: number; eq: number; net: number }[];
+  /** Times the account was refilled to the starting stake. */
+  refillMarks: { t: number }[];
+  refills: number;
+  /** starting stake + 1000 for every refill. */
+  injected: number;
   drawdown: { t: number; dd: number }[];
   trades: TradeMark[];
   skippedLimits: number;
@@ -225,10 +233,13 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     smartDir: [],
   };
   let cash = options.startingEquity;
+  let injected = options.startingEquity;
+  let refills = 0;
+  const refillMarks: { t: number }[] = [];
   const positions: Position[] = [];
   const pending: Pending[] = [];
   const trades: TradeMark[] = [];
-  const curve: { t: number; eq: number }[] = [];
+  const curve: { t: number; eq: number; net: number }[] = [];
   let skippedLimits = 0;
   let tradeCount = 0;
   let dayKey = "";
@@ -247,6 +258,23 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       else pnl += settle(raw, pos.margin, pos.leverage, coin, isOffhours(bars[markIndex].t), false);
     }
     return cash + locked + pnl;
+  };
+
+  const minCash = (): number => {
+    const lev = Math.max(1, options.leverage ?? tactic.defaultLeverage);
+    return Math.max(MIN_MARGIN_USD, MIN_NOTIONAL_USD / lev);
+  };
+
+  /** After a full wipe, or when cash can no longer open a legal trade, put 1000 back and count a life. */
+  const maybeRefill = (time: number) => {
+    if (positions.length > 0) return;
+    if (cash > 0 && cash + 1e-6 >= minCash()) return;
+    refills += 1;
+    cash = options.startingEquity;
+    injected += options.startingEquity;
+    dayStartEq = options.startingEquity;
+    pending.length = 0;
+    refillMarks.push({ t: time });
   };
 
   const closePos = (pos: Position, index: number, reason: TradeMark["reason"], price: number) => {
@@ -319,8 +347,9 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       }
     }
 
+    maybeRefill(bar.t);
     const eq = equityNow(i);
-    curve.push({ t: bar.t, eq });
+    curve.push({ t: bar.t, eq, net: eq - injected });
     const halted = eq <= dayStartEq * (1 - (params.dailyLossCapPct ?? 3) / 100);
     if (halted || positions.length > 0 || (options.entryNotBefore != null && bar.t < options.entryNotBefore)) continue;
 
@@ -350,13 +379,17 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     positions.splice(p, 1);
   }
 
+  maybeRefill(bars[bars.length - 1]?.t ?? 0);
   const endEq = cash;
-  if (curve.length) curve[curve.length - 1].eq = endEq;
-  let peak = options.startingEquity;
+  if (curve.length) {
+    curve[curve.length - 1].eq = endEq;
+    curve[curve.length - 1].net = endEq - injected;
+  }
+  let peak = 0;
   let maxDd = 0;
   const drawdown = curve.map((point) => {
-    peak = Math.max(peak, point.eq);
-    const dd = peak > 0 ? (peak - point.eq) / peak : 0;
+    peak = Math.max(peak, point.net);
+    const dd = peak - point.net;
     maxDd = Math.max(maxDd, dd);
     return { t: point.t, dd };
   });
@@ -366,12 +399,17 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
   if (skippedLimits > 0) {
     notes.push(`${skippedLimits} orders overgeslagen: onder de Papertrade-minimums ($10 margin, $500 notional) of te weinig cash.`);
   }
+  if (refills > 0) {
+    notes.push(`${refills}× bijgevuld naar ${options.startingEquity}. Ingelegd ${injected}. Netto ${endEq - injected}.`);
+  }
   return {
     id: tactic.id,
     name: tactic.name,
     start: options.startingEquity,
     equity: endEq,
-    pnl: endEq - options.startingEquity,
+    pnl: endEq - injected,
+    refills,
+    injected,
     maxDrawdown: maxDd,
     n: all.n,
     wins: trades.filter((t) => t.netPnl > 0).length,
@@ -383,6 +421,7 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     is: sliceStats(trades, bars[0]?.t ?? 0, split),
     oos: sliceStats(trades, split, end),
     curve,
+    refillMarks,
     drawdown,
     trades,
     skippedLimits,

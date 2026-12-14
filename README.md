@@ -23,6 +23,8 @@ Limieten die de ranking aanhoudt: min €10 margin, min €500 notional, max €
 
 Elk begint op **1000** (euro-label, gesimuleerd). Notional = equity, behalve kopie, verliezers, giga en dwerg.
 
+Als het saldo op is, of te klein voor een legale order (minimaal €10 margin en €500 notional), wordt er meteen weer 1000 bijgezet. De teller wordt −1, −2, −3 (levens). Ingelegd = 1000 × (1 + bijvullingen). Netto = saldo − ingelegd. Vijf busts zijn dus ongeveer −5000, ook als het saldo er weer als 1000 uitziet. De netto-lijn krijgt een rode stip op elke bijvulling. De weektoets gebruikt dat netto, inclusief bijvullingen. Een vervanger begint opnieuw op 1000 met 0 levens kwijt.
+
 | Id | Idee |
 |---|---|
 | E1 Kudde | mee met een scheve ape-piek |
