@@ -72,9 +72,16 @@ h1 span { color: var(--green); text-shadow: 0 0 24px rgba(118, 255, 122, 0.55); 
 .heat i { display: block; border-radius: 10px; min-height: 54px; padding: 6px; font-style: normal; font-size: 0.75rem; }
 .grave { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
 .tomb { border: 1px dashed rgba(255, 93, 115, 0.4); border-radius: 16px 16px 6px 6px; padding: 10px; background: rgba(40, 8, 12, 0.35); }
-.boom { animation: boom 0.6s ease; }
-@keyframes pulse { 50% { transform: scale(1.06); } }
-@keyframes boom { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.boom { animation: boom 0.7s ease; }
+.flame { box-shadow: 0 0 24px rgba(214, 255, 74, 0.45); }
+.confetti { position: relative; }
+.confetti::after { content: ""; position: absolute; inset: 8px; pointer-events: none; background:
+  radial-gradient(circle at 20% 30%, #76ff7a 0 3px, transparent 4px),
+  radial-gradient(circle at 70% 20%, #d6ff4a 0 3px, transparent 4px),
+  radial-gradient(circle at 40% 70%, #ff5d73 0 3px, transparent 4px);
+  animation: boom 1.2s ease infinite; }
+@keyframes pulse { 50% { transform: scale(1.08); } }
+@keyframes boom { 0% { transform: scale(0.85); opacity: 0.2; } 100% { transform: scale(1); opacity: 1; } }
 @media (max-width: 800px) {
   .hero, .grid2, .eend { grid-template-columns: 1fr; }
   .heat { grid-template-columns: 1fr 1fr; }

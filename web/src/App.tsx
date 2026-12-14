@@ -143,7 +143,7 @@ export function App() {
           <div className={`big ${state.aggregatePnl >= 0 ? "pos" : "neg"}`}>{euro(state.aggregatePnl)}</div>
           <p className="meta">{state.priceSource || "koers laden"} · events {state.eventCount} · liquidaties {state.liqCount} · dekking {state.coverage}</p>
         </article>
-        <article className="card">
+        <article className={`card ${selected && selected.pnl > 0 ? "confetti" : ""}`}>
           <div className="kicker">Beste op dit venster</div>
           <div className="big">{selected?.name ?? "—"}</div>
           <p className={selected && selected.pnl >= 0 ? "pos" : "neg"}>{selected ? euro(selected.pnl) : ""}</p>
@@ -159,7 +159,7 @@ export function App() {
       {tab === "Overzicht" && (
         <div className="list">
           {state.rows.map((row) => (
-            <button key={row.id} className={`eend ${row.id === selected?.id ? "on" : ""} ${row.liqs > 0 ? "boom" : ""}`} onClick={() => { setPicked(row.id); setTab("Eendje"); }} title={row.honest}>
+            <button key={row.id} className={`eend ${row.id === selected?.id ? "on" : ""} ${row.liqs > 0 ? "boom" : ""} ${row.pnl > 0 && row.liqs === 0 && row.n >= 3 ? "flame" : ""}`} onClick={() => { setPicked(row.id); setTab("Eendje"); }} title={row.honest}>
               <Avatar id={row.id} />
               <span>
                 <strong>{row.name}</strong>
@@ -249,6 +249,16 @@ export function App() {
               </i>
             ))}
           </div>
+          <svg viewBox="0 0 320 140" className="scatter" aria-hidden="true">
+            {(state.findings ?? []).filter((find) => find.label === "echt").slice(0, 6).map((find, index) => (
+              <g key={`${find.feature}-net`}>
+                <line x1={40} y1={20 + index * 18} x2={220} y2={70} stroke="#76ff7a" strokeWidth="1" />
+                <text x="8" y={24 + index * 18} fill="#8ea394" fontSize="10">{find.feature}</text>
+              </g>
+            ))}
+            <circle cx="220" cy="70" r="16" fill="none" stroke="#76ff7a" />
+            <text x="248" y="74" fill="#e7f6e4" fontSize="11">volgende move</text>
+          </svg>
           {(state.findings ?? []).length === 0 && <p className="note">Nog te weinig candles om een verband te meten. Er wordt niets verzonnen.</p>}
         </article>
       )}
