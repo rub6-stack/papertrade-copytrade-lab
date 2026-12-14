@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f3ec;
+  --card: #fffdf8;
+  --ink: #1c1915;
+  --muted: #6d655c;
+  --line: #e4ddd2;
+  --green: #1f7a4d;
+  --red: #a33b32;
+  --gold: #9a6b2f;
+  --shadow: 0 10px 30px rgba(40, 30, 10, 0.05);
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+button, select { font: inherit; }
+.app { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+.top { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
+h1 { font-size: 1.6rem; margin: 0; letter-spacing: -0.03em; }
+.sub { color: var(--muted); margin: 4px 0 0; max-width: 46rem; line-height: 1.4; }
+.badge { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 0.85rem; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hero { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin: 18px 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; box-shadow: var(--shadow); }
+.kicker { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.big { font-size: 2rem; margin: 6px 0 0; letter-spacing: -0.04em; }
+.pos { color: var(--green); }
+.neg { color: var(--red); }
+.tabs { display: flex; gap: 6px; overflow: auto; margin: 8px 0 14px; }
+.tabs button, .ghost { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 8px 12px; cursor: pointer; }
+.tabs button.on { background: var(--ink); color: white; border-color: var(--ink); }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.eend { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; text-align: left; width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: 14px; padding: 12px 14px; cursor: pointer; }
+.eend.on { outline: 2px solid var(--gold); }
+.track { height: 8px; background: #efeae2; border-radius: 99px; margin-top: 8px; overflow: hidden; }
+.track span { display: block; height: 100%; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.chart { height: 280px; }
+.note { color: var(--muted); font-size: 0.92rem; line-height: 1.45; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.scatter { width: 100%; height: 220px; }
+.kill { padding: 8px 0; border-bottom: 1px solid var(--line); }
+@media (max-width: 800px) {
+  .hero, .grid2 { grid-template-columns: 1fr; }
+  .big { font-size: 1.6rem; }
+}

@@ -1,0 +1,240 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createChart, ColorType } from "lightweight-charts";
+
+type Row = {
+  id: string;
+  name: string;
+  blurb: string;
+  honest: string;
+  equity: number;
+  start: number;
+  pnl: number;
+  maxDrawdown: number;
+  n: number;
+  winRate: number | null;
+  liqs: number;
+  liqRate: number | null;
+  grossBps: number | null;
+  netBps: number | null;
+  isNet: number | null;
+  oosNet: number | null;
+  leverage: number;
+  notes: string[];
+  curve: { t: number; eq: number }[];
+  drawdown: { t: number; dd: number }[];
+  markers: { t: number; side: number; kind: string; pnl: number; lev: number }[];
+};
+
+type State = {
+  ready: boolean;
+  coin: string;
+  startingEquity: number;
+  price: number | null;
+  priceSource: string;
+  coverage: string;
+  eventCount: number;
+  liqCount: number;
+  notes: string[];
+  aggregatePnl: number;
+  bestId: string | null;
+  rows: Row[];
+  regimes: { id: string; lev: number; netBps: number | null; liqRate: number | null; n: number; pnl: number }[];
+  correlations: { id: string; levVsLiq: number | null; levVsNet: number | null }[];
+  buckets: { label: string; n: number; pUp: number | null; avgRetBps: number | null; avgAbsBps: number | null }[];
+  scatter: { x: number; y: number }[];
+  ratio: { x: number; y: number }[];
+  kills: { at: number; name: string; generation: number; weekPnl: number; reason: string }[];
+  generation: number;
+  error: string | null;
+};
+
+const tabs = ["Overzicht", "Eendje", "Regime", "Flow", "Evolutie"] as const;
+
+function euro(value: number): string {
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(2)} euro`;
+}
+
+function LineChart({ points, color }: { points: { t: number; eq: number }[]; color: string }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || points.length < 2) return;
+    const chart = createChart(node, {
+      height: 280,
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#6d655c" },
+      grid: { vertLines: { color: "#f0ebe3" }, horzLines: { color: "#f0ebe3" } },
+      rightPriceScale: { borderVisible: false },
+      timeScale: { borderVisible: false },
+    });
+    const series = chart.addLineSeries({ color, lineWidth: 2 });
+    const data = points.map((point) => ({ time: Math.floor(point.t / 1000) as never, value: point.eq }));
+    const unique = data.filter((point, index) => index === 0 || point.time !== data[index - 1].time);
+    series.setData(unique);
+    chart.timeScale().fitContent();
+    return () => chart.remove();
+  }, [points, color]);
+  return <div className="chart" ref={ref} />;
+}
+
+export function App() {
+  const [state, setState] = useState<State | null>(null);
+  const [tab, setTab] = useState<(typeof tabs)[number]>("Overzicht");
+  const [picked, setPicked] = useState<string | null>(null);
+
+  useEffect(() => {
+    let socket: WebSocket | null = null;
+    let timer = 0;
+    const pull = () => fetch("/api/state").then((res) => res.json()).then(setState).catch(() => undefined);
+    const connect = () => {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      socket = new WebSocket(`${proto}://${location.host}/ws`);
+      socket.onmessage = (event) => setState(JSON.parse(event.data));
+      socket.onclose = () => {
+        timer = window.setTimeout(connect, 1500);
+      };
+    };
+    void pull();
+    connect();
+    return () => {
+      socket?.close();
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const selected = useMemo(() => state?.rows.find((row) => row.id === (picked ?? state.bestId)) ?? state?.rows[0], [state, picked]);
+  const maxAbs = Math.max(1, ...(state?.rows.map((row) => Math.abs(row.pnl)) ?? [1]));
+
+  if (!state) return <main className="app"><p>Laden…</p></main>;
+
+  return (
+    <main className="app">
+      <header className="top">
+        <div>
+          <h1>Eendjeslab</h1>
+          <p className="sub">Papieren simulator op Papertrade-afrekening. Geen wallet, geen orders, geen echt geld. Elk eendje begint op {state.startingEquity.toFixed(0)} euro.</p>
+        </div>
+        <div className="row">
+          <span className="badge">{state.ready ? "live sim" : "data laden"}</span>
+          <span className="badge">{state.coin} {state.price ? state.price.toFixed(1) : "—"}</span>
+          <button className="ghost" onClick={() => fetch(`/api/coin/${state.coin === "BTC" ? "ETH" : "BTC"}`).then((res) => res.json()).then(setState)}>BTC / ETH</button>
+        </div>
+      </header>
+
+      <section className="hero">
+        <article className="card">
+          <div className="kicker">Som van alle eendjes</div>
+          <div className={`big ${state.aggregatePnl >= 0 ? "pos" : "neg"}`}>{euro(state.aggregatePnl)}</div>
+          <p className="meta">{state.priceSource || "koers laden"} · events {state.eventCount} · liquidaties {state.liqCount} · dekking {state.coverage}</p>
+        </article>
+        <article className="card">
+          <div className="kicker">Beste op dit venster</div>
+          <div className="big">{selected?.name ?? "—"}</div>
+          <p className={selected && selected.pnl >= 0 ? "pos" : "neg"}>{selected ? euro(selected.pnl) : ""}</p>
+        </article>
+      </section>
+
+      <nav className="tabs">
+        {tabs.map((name) => (
+          <button key={name} className={tab === name ? "on" : ""} onClick={() => setTab(name)}>{name}</button>
+        ))}
+      </nav>
+
+      {tab === "Overzicht" && (
+        <div className="list">
+          {state.rows.map((row) => (
+            <button key={row.id} className={`eend ${row.id === selected?.id ? "on" : ""}`} onClick={() => { setPicked(row.id); setTab("Eendje"); }} title={row.honest}>
+              <span>
+                <strong>{row.name}</strong>
+                <span className="meta"> · {row.blurb}</span>
+                <div className="track"><span style={{ width: `${(Math.abs(row.pnl) / maxAbs) * 100}%`, background: row.pnl >= 0 ? "#1f7a4d" : "#a33b32" }} /></div>
+              </span>
+              <span className={row.pnl >= 0 ? "pos" : "neg"}>
+                {row.equity.toFixed(0)} <small className="meta">/ {row.start.toFixed(0)}</small>
+                {row.id === "eso-doombot" && <div className="neg">liquidaties {row.liqs}</div>}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === "Eendje" && selected && (
+        <section className="grid2">
+          <article className="card">
+            <div className="kicker">{selected.name} · {selected.leverage}× · saldo tegen start</div>
+            {selected.id === "eso-doombot" && <div className="big neg">{selected.liqs} liquidaties</div>}
+            <LineChart points={selected.curve} color={selected.pnl >= 0 ? "#1f7a4d" : "#a33b32"} />
+            <p className="note" title={selected.notes.join(" ")}>{selected.honest}</p>
+          </article>
+          <article className="card">
+            <div className="kicker">Drawdown</div>
+            <LineChart points={selected.drawdown.map((point) => ({ t: point.t, eq: point.dd * 100 }))} color="#9a6b2f" />
+            <p className="meta" title="n, win, liq, bruto, netto, IS, OOS">
+              {selected.n} trades · win {selected.winRate == null ? "—" : `${(selected.winRate * 100).toFixed(0)}%`} · liq {selected.liqRate == null ? "—" : `${(selected.liqRate * 100).toFixed(0)}%`} · netto {selected.netBps == null ? "—" : `${selected.netBps.toFixed(1)} bps`} · IS {selected.isNet?.toFixed(1) ?? "—"} · OOS {selected.oosNet?.toFixed(1) ?? "—"}
+            </p>
+          </article>
+        </section>
+      )}
+
+      {tab === "Regime" && selected && (
+        <article className="card">
+          <div className="kicker">Hefboom van {selected.name}. Hover voor bust en bps. 250× en hoger zijn onderzoeksstanden.</div>
+          <div className="list" style={{ marginTop: 12 }}>
+            {state.regimes.filter((item) => item.id === selected.id).map((item) => (
+              <div key={item.lev} title={`n ${item.n}, liq ${item.liqRate == null ? "—" : (item.liqRate * 100).toFixed(0) + "%"}, netto ${item.netBps?.toFixed(2) ?? "—"} bps`} className="eend" style={{ cursor: "default" }}>
+                <span>{item.lev}× {item.lev >= 250 ? "· niet aanbevolen" : ""}</span>
+                <span className={(item.pnl ?? 0) >= 0 ? "pos" : "neg"}>{euro(item.pnl)}</span>
+              </div>
+            ))}
+          </div>
+          <p className="note">{state.correlations.find((item) => item.id === selected.id)?.levVsLiq == null ? "Te weinig trades voor een correlatie." : `Correlatie hefboom ↔ liquidatie ${(state.correlations.find((item) => item.id === selected.id)!.levVsLiq! * 100).toFixed(0)}%.`}</p>
+        </article>
+      )}
+
+      {tab === "Flow" && (
+        <section className="grid2">
+          <article className="card">
+            <div className="kicker">Ape-bucket → volgende candle</div>
+            {state.buckets.every((bucket) => bucket.n === 0) ? <p className="note">Nog geen ape-telling in dit venster. Er wordt niets ingevuld.</p> : state.buckets.map((bucket) => (
+              <p key={bucket.label} className="meta" title="kans omhoog en gemiddelde return">{bucket.label}: n {bucket.n}, P(up) {bucket.pUp == null ? "—" : `${(bucket.pUp * 100).toFixed(0)}%`}, gem {bucket.avgRetBps?.toFixed(2) ?? "—"} bps, |move| {bucket.avgAbsBps?.toFixed(2) ?? "—"}</p>
+            ))}
+          </article>
+          <article className="card">
+            <div className="kicker">Long-aandeel tegen de volgende move</div>
+            <Scatter points={state.ratio} />
+            <p className="note">Punten alleen als er minstens vijf openers in de candle zaten.</p>
+          </article>
+        </section>
+      )}
+
+      {tab === "Evolutie" && (
+        <article className="card">
+          <div className="kicker">Generatie {state.generation}. Wie onder nul eindigt, gaat eruit en de vervanger start opnieuw op {state.startingEquity.toFixed(0)}.</div>
+          {state.kills.length === 0 ? <p className="note">Nog geen schrapping in dit venster. Een week is zeven dagen, tenzij EVOLUTION_ACCEL_MS kleiner staat.</p> : state.kills.map((kill, index) => (
+            <div key={index} className="kill"><strong>{kill.name}</strong> <span className="neg">{euro(kill.weekPnl)}</span> <span className="meta">gen {kill.generation} · {kill.reason}</span></div>
+          ))}
+          <p className="note">{state.notes.slice(0, 4).join(" ")}</p>
+        </article>
+      )}
+      {state.error && <p className="note">{state.error}</p>}
+    </main>
+  );
+}
+
+function Scatter({ points }: { points: { x: number; y: number }[] }) {
+  if (!points.length) return <p className="note">Geen ratio-punten.</p>;
+  const w = 320;
+  const h = 200;
+  const maxX = Math.max(...points.map((point) => point.x), 1);
+  const maxY = Math.max(1, ...points.map((point) => Math.abs(point.y)));
+  return (
+    <svg className="scatter" viewBox={`0 0 ${w} ${h}`}>
+      <line x1="0" y1={h / 2} x2={w} y2={h / 2} stroke="#e4ddd2" />
+      {points.map((point, index) => (
+        <circle key={index} cx={(point.x / maxX) * (w - 16) + 8} cy={h / 2 - (point.y / maxY) * (h / 2 - 8)} r="3" fill={point.y >= 0 ? "#1f7a4d" : "#a33b32"}>
+          <title>{`${(point.x * 100).toFixed(0)}% long → ${point.y.toFixed(1)} bps`}</title>
+        </circle>
+      ))}
+    </svg>
+  );
+}
