@@ -50,6 +50,16 @@ Als het saldo op is, of te klein voor een legale order (minimaal €10 margin en
 
 De maanlengte is een korte Meeus-achtige benadering. Goed genoeg voor dierenriem en springtij, niet voor navigatie.
 
+## Scherper
+
+- Live prijs is de Hyperliquid-mid (`allMids` websocket, ongeveer elke seconde). Binance 1m is alleen backfill als de historie langer moet, of als de mid ontbreekt.
+- Een bust kijkt naar de wick. Zitten stop én bust in dezelfde candle, dan wint de bust.
+- Exchange-logs worden gepagineerd opgeslagen in SQLite (`SQLITE_PATH`, op Railway een volume op `/data`). Lukt het bestand niet, dan blijft de tape in het geheugen. De dekking staat als badge op elk eendje.
+- Tab Check rekent echte closes opnieuw met `ptsettle` en toont mediaan en p90 van de fout in bps. Een holdback-schaal tussen 0,75 en 1,25 wordt alleen gezocht, niet stilletjes aangezet.
+- Maan en tij gebruiken `astronomy-engine`. De maansknoop blijft een korte reeks.
+- Tab Enge dingen scant features tegen de volgende 1/5/15/60 minuten en tegen liquidatiegolven. Benjamini-Hochberg plus een out-of-sample check. Alleen `echt` mag een eendje spawnen. De rest is `toeval`.
+- Elk eendje staat naast de munt-controle. Een bootstrap van de trades toont de geluksband.
+
 ## Data
 
 - Koers: Binance 1m via `data-api.binance.vision` (correlatie met HL ~0,99 in het rapport). Valt terug op Hyperliquid `candleSnapshot` (die bewaart maar een paar dagen 1m).

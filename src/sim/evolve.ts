@@ -1,5 +1,5 @@
 import type { Bar, FlowBar } from "../data/types.js";
-import { tactics } from "../tactics/registry.js";
+import { allTactics } from "../tactics/pool.js";
 import { runTactic, type RunOptions, type TapeAux, type Tactic } from "./engine.js";
 
 export interface KillNote {
@@ -47,7 +47,8 @@ export function mutateParams(tactic: Tactic, params: Record<string, number>, rng
 export function evolve(bars: Bar[], flow: FlowBar[], aux: TapeAux, base: Omit<RunOptions, "startingEquity" | "params"> & { startingEquity: number }, windowMs: number, seed = 7): EvoResult {
   const rng = mulberry(seed);
   const kills: KillNote[] = [];
-  let members: Member[] = tactics.map((tactic, index) => ({
+  const tactics = allTactics();
+  let members: Member[] = tactics.map((tactic) => ({
     uid: `${tactic.id}-g0`,
     tacticId: tactic.id,
     name: tactic.name,

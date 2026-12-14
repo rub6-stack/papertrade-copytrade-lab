@@ -98,6 +98,7 @@ export interface RunResult {
   trades: TradeMark[];
   skippedLimits: number;
   notes: string[];
+  open: { side: Side; entry: number; margin: number; leverage: number } | null;
 }
 
 export interface SliceStats {
@@ -119,6 +120,8 @@ export interface RunOptions {
   hlMaxLev?: number;
   entryNotBefore?: number;
   aux?: TapeAux;
+  /** Leave the last position open so a live mid can bust it on the next tick. */
+  keepOpen?: boolean;
 }
 
 interface Position {
@@ -194,6 +197,8 @@ function hlExit(pos: Position, exitPrice: number, reason: TradeMark["reason"], c
 }
 
 function resolveBar(pos: Position, bar: Bar): { reason: TradeMark["reason"]; price: number } | null {
+  // Wick path. If the candle reaches both the stop and the bust, the bust wins:
+  // that is the worse fill, and we cannot see which print came first.
   const adverse = pos.side === 1 ? (pos.entry - bar.l) / pos.entry : (bar.h - pos.entry) / pos.entry;
   const favorable = pos.side === 1 ? (bar.h - pos.entry) / pos.entry : (pos.entry - bar.l) / pos.entry;
   const bust = bustMove(pos.leverage);
@@ -373,14 +378,19 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     tradeCount += 1;
   }
 
-  for (let p = positions.length - 1; p >= 0; p--) {
-    const pos = positions[p];
-    closePos(pos, bars.length - 1, "time", bars[bars.length - 1].c);
-    positions.splice(p, 1);
+  const open = positions[0]
+    ? { side: positions[0].side, entry: positions[0].entry, margin: positions[0].margin, leverage: positions[0].leverage }
+    : null;
+  if (!options.keepOpen) {
+    for (let p = positions.length - 1; p >= 0; p--) {
+      const pos = positions[p];
+      closePos(pos, bars.length - 1, "time", bars[bars.length - 1].c);
+      positions.splice(p, 1);
+    }
   }
 
   maybeRefill(bars[bars.length - 1]?.t ?? 0);
-  const endEq = cash;
+  const endEq = options.keepOpen && bars.length ? equityNow(bars.length - 1) : cash;
   if (curve.length) {
     curve[curve.length - 1].eq = endEq;
     curve[curve.length - 1].net = endEq - injected;
@@ -426,5 +436,6 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     trades,
     skippedLimits,
     notes,
+    open: options.keepOpen ? open : null,
   };
 }

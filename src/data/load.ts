@@ -83,7 +83,7 @@ export async function loadBars(config: AppConfig, coin: Coin): Promise<{ bars: B
     }
     const unique = new Map<number, Bar>();
     for (const bar of bars) unique.set(bar.t, bar);
-    return { bars: [...unique.values()].sort((a, b) => a.t - b.t).slice(-config.candleLimit), source: "Binance 1m (data-api.binance.vision), proxy voor de HL-mid" };
+    return { bars: [...unique.values()].sort((a, b) => a.t - b.t).slice(-config.candleLimit), source: "Binance 1m alleen als backfill" };
   } catch (error) {
     const hl = await loadHlBars(config, coin);
     return { bars: hl, source: `Hyperliquid candleSnapshot (Binance niet bereikbaar: ${error instanceof Error ? error.message : "fout"})` };
@@ -116,19 +116,20 @@ async function rpc(url: string, method: string, params: unknown[]): Promise<unkn
   return body.result;
 }
 
-export async function loadChainEvents(config: AppConfig): Promise<{ events: PtEvent[]; rawLogs: number; unmatched: number; note: string }> {
+export async function loadChainEvents(config: AppConfig, range?: { fromBlock: number; toBlock: number }): Promise<{ events: PtEvent[]; rawLogs: number; unmatched: number; note: string; fromBlock: number; toBlock: number }> {
   const latest = Number(await rpc(config.hyperEvmRpcUrl, "eth_blockNumber", []));
-  const fromBlock = Math.max(0, latest - config.chainLookbackBlocks);
+  const fromBlock = range ? range.fromBlock : Math.max(0, latest - config.chainLookbackBlocks);
+  const endBlock = range ? Math.min(latest, range.toBlock) : latest;
   const startBlk = (await rpc(config.hyperEvmRpcUrl, "eth_getBlockByNumber", [`0x${fromBlock.toString(16)}`, false])) as { timestamp: string };
-  const head = (await rpc(config.hyperEvmRpcUrl, "eth_getBlockByNumber", [`0x${latest.toString(16)}`, false])) as { timestamp: string };
+  const head = (await rpc(config.hyperEvmRpcUrl, "eth_getBlockByNumber", [`0x${endBlock.toString(16)}`, false])) as { timestamp: string };
   const startTs = Number(startBlk.timestamp);
   const endTs = Number(head.timestamp);
   const opens = new Map<string, OpenMem>();
   const events: PtEvent[] = [];
   let rawLogs = 0;
   let unmatched = 0;
-  for (let lo = fromBlock; lo <= latest; lo += 900) {
-    const hi = Math.min(latest, lo + 899);
+  for (let lo = fromBlock; lo <= endBlock; lo += 900) {
+    const hi = Math.min(endBlock, lo + 899);
     const logs = (await rpc(config.hyperEvmRpcUrl, "eth_getLogs", [{
       address: config.papertradeExchange,
       fromBlock: `0x${lo.toString(16)}`,
@@ -139,7 +140,7 @@ export async function loadChainEvents(config: AppConfig): Promise<{ events: PtEv
     for (const log of logs) {
       const topic = log.topics[0];
       const block = Number(log.blockNumber);
-      const time = Math.round((startTs + ((endTs - startTs) * (block - fromBlock)) / Math.max(1, latest - fromBlock)) * 1000);
+      const time = Math.round((startTs + ((endTs - startTs) * (block - fromBlock)) / Math.max(1, endBlock - fromBlock)) * 1000);
       const id = log.topics[1];
       const wallet = `0x${log.topics[2]?.slice(-40) ?? ""}`;
       const w = wordsOf(log.data);
@@ -202,7 +203,9 @@ export async function loadChainEvents(config: AppConfig): Promise<{ events: PtEv
     events,
     rawLogs,
     unmatched,
-    note: `Layout van PositionOpened/Closed/Liquidated gecontroleerd op positie 2631997 en een PositionClosed-tx tegen exchange.papertrade.xyz. Bloktijd lineair (~1s). Venster ${config.chainLookbackBlocks} blokken, niet okt–dec.`,
+    note: `Layout van PositionOpened/Closed/Liquidated gecontroleerd op positie 2631997 en een PositionClosed-tx tegen exchange.papertrade.xyz. Bloktijd lineair (~1s). Venster ${endBlock - fromBlock} blokken, niet okt–dec.`,
+    fromBlock,
+    toBlock: endBlock,
   };
 }
 
