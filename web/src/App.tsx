@@ -15,6 +15,12 @@ type Row = {
   netBps: number | null;
   isNet: number | null;
   oosNet: number | null;
+  rr: number | null;
+  expectancy: number | null;
+  avgWin: number | null;
+  avgLoss: number | null;
+  liqRate: number | null;
+  avgCostBps: number | null;
   vsRandom?: number | null;
   quality?: { coverage: number; source: string };
   curve: { t: number; net: number }[];
@@ -155,6 +161,10 @@ export function App() {
                   <th onClick={() => setSort("n")}>n</th>
                   <th onClick={() => setSort("maxDrawdown")}>dd</th>
                   <th onClick={() => setSort("oosNet")}>oos</th>
+                  <th>rr</th>
+                  <th>exp</th>
+                  <th>bust</th>
+                  <th>cost</th>
                   <th></th>
                 </tr>
               </thead>
@@ -168,6 +178,10 @@ export function App() {
                     <td>{row.n}</td>
                     <td>{num(row.maxDrawdown, 0)}</td>
                     <td className={(row.oosNet ?? 0) >= 0 ? "up" : "down"}>{num(row.oosNet, 1)}</td>
+                    <td>{row.rr == null ? "—" : row.rr.toFixed(0)}</td>
+                    <td>{num(row.expectancy, 2)}</td>
+                    <td>{row.liqRate == null ? "—" : `${(row.liqRate * 100).toFixed(0)}%`}</td>
+                    <td title={row.avgWin != null && row.avgLoss != null ? `avg win ${row.avgWin.toFixed(2)} / avg loss ${row.avgLoss.toFixed(2)}` : ""}>{num(row.avgCostBps, 1)}</td>
                     <td><Spark points={row.curve} /></td>
                   </tr>
                 ))}

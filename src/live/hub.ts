@@ -38,6 +38,11 @@ export interface RankRow {
   liqRate: number | null;
   grossBps: number | null;
   netBps: number | null;
+  rr: number | null;
+  avgWin: number | null;
+  avgLoss: number | null;
+  expectancy: number | null;
+  avgCostBps: number | null;
   isNet: number | null;
   oosNet: number | null;
   leverage: number;
@@ -134,6 +139,11 @@ function toRow(result: RunResult, leverage: number): RankRow {
     liqRate: result.liqRate,
     grossBps: result.grossBps,
     netBps: result.netBps,
+    rr: result.rr,
+    avgWin: result.avgWin,
+    avgLoss: result.avgLoss,
+    expectancy: result.expectancy,
+    avgCostBps: result.avgCostBps,
     isNet: result.is.netBps,
     oosNet: result.oos.netBps,
     leverage,

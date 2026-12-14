@@ -74,7 +74,8 @@ describe("engine", () => {
       leverage: 1000,
     });
     expect(result.liqs).toBe(1);
-    expect(result.equity).toBeCloseTo(999, 6);
+    expect(result.trades[0].margin).toBe(10);
+    expect(result.equity).toBeCloseTo(990, 6);
     expect(result.trades[0].liquidated).toBe(true);
   });
 
@@ -84,7 +85,7 @@ describe("engine", () => {
       startingEquity: 1000,
       enforceMinSize: true,
       costModel: "papertrade",
-      leverage: 1000,
+      leverage: 500,
     });
     expect(result.n).toBe(0);
     expect(result.skippedLimits).toBeGreaterThan(0);
@@ -138,7 +139,7 @@ describe("esoteric features", () => {
 });
 
 describe("doombot", () => {
-  it("is fixed at 1000x all-in and busts when the vote aligns into a 6 bps drop", () => {
+  it("risks a small 1000x stake and busts only that stake on a 6 bps drop", () => {
     const tactic = tactics.find((item) => item.id === "eso-doombot");
     expect(tactic?.defaultLeverage).toBe(1000);
     const start = Date.UTC(2026, 5, 15, 11, 3);
@@ -153,10 +154,11 @@ describe("doombot", () => {
       params: { threshold: 1, wClock: 5, wNum: 0, wBeast: 0, w69: 0, wMoon: 0, wTide: 0, wBio: 0, wGann: 0, wNode: 0, hold: 3 },
     });
     expect(result.liqs).toBe(1);
-    expect(result.refills).toBe(1);
-    expect(result.injected).toBe(2000);
-    expect(result.equity).toBeCloseTo(1000, 4);
-    expect(result.pnl).toBeCloseTo(-1000, 4);
+    expect(result.refills).toBe(0);
+    expect(result.trades[0].margin).toBe(10);
+    expect(result.trades[0].notional).toBe(10000);
+    expect(result.equity).toBeCloseTo(990, 4);
+    expect(result.pnl).toBeCloseTo(-10, 4);
     expect(result.trades.every((trade) => trade.leverage === 1000)).toBe(true);
   });
 
@@ -176,12 +178,10 @@ describe("doombot", () => {
       params: { threshold: 1, wClock: 5, wNum: 0, wBeast: 0, w69: 0, wMoon: 0, wTide: 0, wBio: 0, wGann: 0, wNode: 0, hold: 3 },
     });
     expect(result.liqs).toBe(2);
-    expect(result.refills).toBe(2);
-    expect(result.injected).toBe(3000);
-    expect(result.equity).toBeCloseTo(1000, 4);
-    expect(result.pnl).toBeCloseTo(result.equity - result.injected, 6);
-    expect(result.pnl).toBeCloseTo(-2000, 4);
-    expect(result.refillMarks).toHaveLength(2);
+    expect(result.refills).toBe(0);
+    expect(result.equity).toBeCloseTo(980, 4);
+    expect(result.pnl).toBeCloseTo(-20, 4);
+    expect(result.injected).toBe(1000);
   });
 });
 

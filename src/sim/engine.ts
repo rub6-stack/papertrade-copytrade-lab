@@ -5,6 +5,8 @@ import {
   LATENCY_ON_STOP_OR_TIME,
   MIN_MARGIN_USD,
   MIN_NOTIONAL_USD,
+  highLevExits,
+  highLevStake,
   settle,
   venueAllows,
 } from "../settle/ptsettle.js";
@@ -52,7 +54,7 @@ export interface Tactic {
   honest: string;
   defaultLeverage: number;
   params: Record<string, number>;
-  paramSpace: { key: string; min: number; max: number; step: number }[];
+  paramSpace: { key: string; min: number; max: number; step: number; values?: number[] }[];
   decide(ctx: TacticContext): EntryPlan | null;
 }
 
@@ -85,6 +87,11 @@ export interface RunResult {
   liqRate: number | null;
   grossBps: number | null;
   netBps: number | null;
+  rr: number | null;
+  avgWin: number | null;
+  avgLoss: number | null;
+  expectancy: number | null;
+  avgCostBps: number | null;
   is: SliceStats;
   oos: SliceStats;
   /** Current equity after any refill. */
@@ -134,6 +141,8 @@ interface Position {
   tpBps: number | null;
   slBps: number;
   timeBars: number;
+  trail: boolean;
+  extreme: number;
   tag?: string;
 }
 
@@ -149,6 +158,11 @@ function sliceStats(trades: TradeMark[], from: number, to: number): SliceStats {
   void cut;
   const part = trades.filter((t) => t.t >= from && t.t < to);
   return statsOf(part);
+}
+
+function meanOf(values: number[]): number | null {
+  if (!values.length) return null;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 function statsOf(trades: TradeMark[]): SliceStats {
@@ -196,6 +210,15 @@ function hlExit(pos: Position, exitPrice: number, reason: TradeMark["reason"], c
   return { pnl, rawBps: raw * 1e4, liquidated: false };
 }
 
+function stopPrice(pos: Position): number {
+  const sl = pos.slBps / 1e4;
+  const favorable = pos.side === 1 ? (pos.extreme - pos.entry) / pos.entry : (pos.entry - pos.extreme) / pos.entry;
+  if (pos.trail && favorable >= sl) {
+    return pos.side === 1 ? pos.extreme * (1 - sl) : pos.extreme * (1 + sl);
+  }
+  return pos.side === 1 ? pos.entry * (1 - sl) : pos.entry * (1 + sl);
+}
+
 function resolveBar(pos: Position, bar: Bar): { reason: TradeMark["reason"]; price: number } | null {
   // Wick path. If the candle reaches both the stop and the bust, the bust wins:
   // that is the worse fill, and we cannot see which print came first.
@@ -206,10 +229,8 @@ function resolveBar(pos: Position, bar: Bar): { reason: TradeMark["reason"]; pri
     const price = pos.side === 1 ? pos.entry * (1 - bust) : pos.entry * (1 + bust);
     return { reason: "bust", price };
   }
-  const sl = pos.slBps / 1e4;
-  if (pos.slBps > 0 && adverse >= sl) {
-    const price = pos.side === 1 ? pos.entry * (1 - sl) : pos.entry * (1 + sl);
-    return { reason: "sl", price };
+  if (pos.slBps > 0 && (pos.side === 1 ? bar.l <= stopPrice(pos) : bar.h >= stopPrice(pos))) {
+    return { reason: "sl", price: stopPrice(pos) };
   }
   if (pos.tpBps != null && favorable >= pos.tpBps / 1e4) {
     const tp = pos.tpBps / 1e4;
@@ -336,6 +357,8 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
         tpBps: item.plan.tpBps,
         slBps: item.plan.slBps,
         timeBars: item.plan.timeBars,
+        trail: item.leverage >= 1000 && params.trail !== 0,
+        extreme: bar.o,
         tag: item.plan.tag,
       });
     }
@@ -349,7 +372,8 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       if (hit) {
         closePos(pos, i, hit.reason, hit.price);
         positions.splice(p, 1);
-      }
+      } else if (pos.side === 1) pos.extreme = Math.max(pos.extreme, bar.h);
+      else pos.extreme = Math.min(pos.extreme, bar.l);
     }
 
     maybeRefill(bar.t);
@@ -368,12 +392,18 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
       const at = i + 1 + c * every;
       if (at >= bars.length) break;
       let margin: number;
+      const order = { ...plan, leverage };
       if (options.mix && tradeCount % 5 === 0) margin = eq / 20 / 5;
-      else if (plan.margin != null && clips > 1) margin = plan.margin;
+      else if (leverage >= 1000) {
+        margin = highLevStake(eq, Number(params.stakePct ?? 0.01));
+        const exits = highLevExits(leverage, Number(params.slBps ?? 4), Number(params.rr ?? 3));
+        order.slBps = exits.slBps;
+        order.tpBps = exits.tpBps;
+      } else if (plan.margin != null && clips > 1) margin = plan.margin;
       else if (plan.margin != null) margin = plan.margin;
       else margin = (eq * (plan.notionalFrac ?? 1)) / leverage;
-      if (clips > 1 && plan.margin == null) margin = margin / clips;
-      pending.push({ at, plan: { ...plan, leverage }, clipMargin: margin, leverage });
+      if (clips > 1 && plan.margin == null && leverage < 1000) margin = margin / clips;
+      pending.push({ at, plan: order, clipMargin: margin, leverage });
     }
     tradeCount += 1;
   }
@@ -428,6 +458,11 @@ export function runTactic(tactic: Tactic, bars: Bar[], flow: FlowBar[], options:
     liqRate: all.liqRate,
     grossBps: all.grossBps,
     netBps: all.netBps,
+    rr: params.rr ?? null,
+    avgWin: meanOf(trades.filter((trade) => trade.netPnl > 0).map((trade) => trade.netPnl)),
+    avgLoss: meanOf(trades.filter((trade) => trade.netPnl < 0).map((trade) => trade.netPnl)),
+    expectancy: meanOf(trades.map((trade) => trade.netPnl)),
+    avgCostBps: meanOf(trades.map((trade) => trade.rawBps - (trade.netPnl / trade.notional) * 1e4)),
     is: sliceStats(trades, bars[0]?.t ?? 0, split),
     oos: sliceStats(trades, split, end),
     curve,

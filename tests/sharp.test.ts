@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { esoSnap } from "../src/astro/signals.js";
 import { benjaminiHochberg, scanCorrelations } from "../src/sim/correlate.js";
 import { luckRange } from "../src/sim/montecarlo.js";
-import { bustMove, settle } from "../src/settle/ptsettle.js";
+import { bustMove, highLevExits, highLevStake, settle } from "../src/settle/ptsettle.js";
 import { runTactic, type Tactic } from "../src/sim/engine.js";
 import { checkSettlement } from "../src/sim/validate.js";
 import type { Bar, FlowBar, PtEvent } from "../src/data/types.js";
@@ -62,6 +62,58 @@ describe("bust tiers and wick order", () => {
     const result = runTactic(long, series, flow(2), { startingEquity: 1000, enforceMinSize: false, costModel: "papertrade", leverage: 1000 });
     expect(result.trades[0].liquidated).toBe(true);
     expect(result.trades[0].reason).toBe("bust");
+  });
+});
+
+describe("1000x stake and exits", () => {
+  it("sizes margin at 1% of equity and never under $10", () => {
+    expect(highLevStake(1000, 0.01)).toBe(10);
+    expect(highLevStake(2000, 0.01)).toBe(20);
+    expect(highLevStake(100, 0.01)).toBe(10);
+    expect(highLevStake(1000, 0.05)).toBe(50);
+  });
+
+  it("places the stop inside the bust and the target at the RR multiple", () => {
+    const exits = highLevExits(1000, 4, 3);
+    expect(exits.bustBps).toBeCloseTo(5, 6);
+    expect(exits.slBps).toBeLessThan(exits.bustBps);
+    expect(exits.slBps).toBeCloseTo(4, 6);
+    expect(exits.tpBps).toBeCloseTo(12, 6);
+    expect(highLevExits(1000, 20, 5).slBps).toBeCloseTo(4, 6);
+    expect(highLevExits(1000, 4, 5).tpBps).toBeCloseTo(20, 6);
+  });
+
+  it("stops a 1000x long before the bust and pays the target at 3R", () => {
+    const series = bars([100, 100, 100]);
+    series[1].l = 100 * (1 - 0.00045);
+    series[1].c = series[1].l;
+    const stopped = runTactic(long, series, flow(3), {
+      startingEquity: 1000,
+      enforceMinSize: true,
+      costModel: "papertrade",
+      leverage: 1000,
+      params: { slBps: 4, rr: 3, stakePct: 0.01 },
+    });
+    expect(stopped.trades[0].reason).toBe("sl");
+    expect(stopped.trades[0].liquidated).toBe(false);
+    expect(stopped.trades[0].margin).toBe(10);
+    expect(stopped.pnl).toBeGreaterThan(-10);
+
+    const target = bars([100, 100, 100]);
+    target[1].h = 100 * (1 + 0.0012);
+    target[1].c = target[1].h;
+    const won = runTactic(long, target, flow(3), {
+      startingEquity: 1000,
+      enforceMinSize: true,
+      costModel: "papertrade",
+      leverage: 1000,
+      params: { slBps: 4, rr: 3, stakePct: 0.01 },
+    });
+    expect(won.trades[0].reason).toBe("tp");
+    expect(won.rr).toBe(3);
+    expect(won.avgCostBps).not.toBeNull();
+    expect(won.avgCostBps!).toBeGreaterThan(0);
+    expect(won.expectancy).toBeGreaterThan(0);
   });
 });
 
